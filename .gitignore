@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Runtime data (generated on first run)
+data/
+output/
+*.log
+
+# Electron / Node
+desktop/node_modules/
+desktop/dist/
+
+# Packaged app install leftovers (do not commit)
+A股估值温度/
+**/LICENSES.chromium.html
+**/LICENSE.electron.txt
+
+# IDE / local tools
+.trae/
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Duplicate seed at repo root (canonical copy lives in seed/)
+/avg_price_seed.csv

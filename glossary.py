@@ -1,0 +1,253 @@
+# -*- coding: utf-8 -*-
+"""专业指标术语表：角标 tips + 点击弹框解释。"""
+
+from __future__ import annotations
+
+import html
+import json
+
+
+def _esc(value) -> str:
+    return html.escape(str(value), quote=True)
+
+
+# key -> 展示短名 / 弹框标题 / 解释正文
+TERMS: dict[str, dict[str, str]] = {
+    "pe": {
+        "short": "PE",
+        "title": "PE（市盈率）",
+        "body": "Price-to-Earnings，市价相对盈利的倍数。指数层面通常是成分股按市值加权后的整体市盈率。"
+                "数值越高，相对盈利越贵。本工具使用韭圈儿 funddb 的日频 PE 序列。",
+    },
+    "pb": {
+        "short": "PB",
+        "title": "PB（市净率）",
+        "body": "Price-to-Book，市价相对净资产（账面价值）的倍数。指数层面为成分股整体市净率。"
+                "对盈利波动大的板块，PB 往往比 PE 更稳。本工具使用日频 PB 序列。",
+    },
+    "pe_pct": {
+        "short": "PE分位",
+        "title": "PE 时间分位",
+        "body": "当前 PE 在近十年（或上市以来）历史中的位置：窗口内不高于当前值的样本占比 ×100。"
+                "例如 80% 表示当前 PE 高于约八成历史交易日，相对自身历史偏贵。",
+    },
+    "pb_pct": {
+        "short": "PB分位",
+        "title": "PB 时间分位",
+        "body": "当前 PB 在近十年（或上市以来）历史中的位置，算法与 PE 分位相同。"
+                "与 PE 分位一起等权平均，得到估值温度。",
+    },
+    "temp": {
+        "short": "温度",
+        "title": "估值温度",
+        "body": "温度 =（PE 分位 + PB 分位）/ 2，取值约 0–100。越高表示相对自身历史越贵。"
+                "本工具约定：&lt;30 低估，30–70 正常，≥70 高估。温度只描述历史位置，不预测涨跌。",
+    },
+    "market_temp": {
+        "short": "全市场温度",
+        "title": "全市场温度",
+        "body": "优先取「万得全A」的估值温度，作为全市场贵贱的一览指标；若缺失则退回全部指数温度的中位数。",
+    },
+    "median_temp": {
+        "short": "中位温度",
+        "title": "中位温度",
+        "body": "当前报告里全部宽基指数估值温度的中位数，反映一篮子指数的「中间冷热」，避免被极端指数带偏。",
+    },
+    "dev": {
+        "short": "均线偏离",
+        "title": "均线偏离率",
+        "body": "偏离率 =（收盘价 / 均线 − 1）×100%。为正表示价格在均线上方（偏强），为负表示在下方（偏弱）。"
+                "本页可看 15 / 30 / 60 / 120 日均线；阶段判定默认用 MA120。颜色按 A 股习惯：红涨绿跌。",
+    },
+    "ma": {
+        "short": "均线",
+        "title": "移动平均线（MA）",
+        "body": "最近 N 个交易日收盘价的算术平均。本工具提供 MA15 / 30 / 60 / 120。"
+                "均线用于衡量短期到中期的价格中枢；偏离率描述价格相对该中枢的位置。",
+    },
+    "stage": {
+        "short": "阶段",
+        "title": "阶段（规则分箱）",
+        "body": "由「估值温度 × 均线偏离」二维分箱得到的标签，不是周期定论。"
+                "例如：低估且偏弱→低估期；低估且偏强→复苏期；正常且偏强→牛市期；高估且偏强→高估期；"
+                "高估且偏弱→回撤期；正常且偏弱→调整期；|偏离|&lt;1%→震荡期。卡片默认按 MA120 判定。",
+    },
+    "zone": {
+        "short": "低估/高估",
+        "title": "温度分区",
+        "body": "仅按估值温度划分：&lt;30 低估，30–70 正常，≥70 高估。"
+                "温度条用凉绿→热红表示贵贱，与涨跌方向色（红涨绿跌）语义不同。",
+    },
+    "window": {
+        "short": "窗口",
+        "title": "分位回看窗口",
+        "body": "计算 PE/PB 分位时回看的历史区间。满约 10 年显示「近10年」；"
+                "历史不足则从上市首日起算，并标注「上市以来」。短窗口分位噪声更大，卡片会标「分位不稳定」。",
+    },
+    "ratio": {
+        "short": "比值",
+        "title": "指数比值",
+        "body": "比值 = A 收盘点位 / B 收盘点位。上升表示 A 相对 B 走强。"
+                "极端比值可作为相对强弱与均值回归的参考，不是单独买卖信号。",
+    },
+    "ratio_pct": {
+        "short": "十年分位",
+        "title": "比值历史分位",
+        "body": "当前比值在整段可比历史上的时间分位（算法同估值分位）。"
+                "分位很高表示 A 相对 B 处于历史偏强区间，反之偏弱。",
+    },
+    "z3": {
+        "short": "3年Z值",
+        "title": "滚动 3 年 Z 值",
+        "body": "Z =（当前比值 − 近 756 日均值）/ 近 756 日标准差（约 3 年交易日）。"
+                "衡量当前比值相对近三年均值偏离了多少个标准差；绝对值越大越「极端」。",
+    },
+    "drift": {
+        "short": "趋势漂移",
+        "title": "对数比值年化漂移",
+        "body": "对 log(比值) 相对时间（年）做线性回归，年化漂移 = exp(斜率)−1。"
+                "正漂移表示长期里 A 相对 B 有抬升倾向；固定阈值会因此慢慢失效，需结合滚动分位看。",
+    },
+    "fixed_th": {
+        "short": "固定阈值",
+        "title": "固定阈值",
+        "body": "人为设定或历史经验给出的低/高比值线（如创业板/红利的 0.36 / 0.70）。"
+                "没有固定阈值的配对，用全历史 20% / 80% 分位作参考阈值。",
+    },
+    "roll_th": {
+        "short": "滚动阈值",
+        "title": "滚动分位阈值",
+        "body": "用近 756 日（约 3 年）滚动窗口的 20% / 80% 分位作为动态高低线，"
+                "比固定阈值更能适应长期漂移，但仍可能频繁穿越。",
+    },
+    "rel_ret": {
+        "short": "相对收益",
+        "title": "相对收益",
+        "body": "信号触发后持有 H 个交易日：A 区间收益 − B 区间收益。"
+                "低比值信号关注 A 时，相对收益为正算「胜」；高比值信号关注 B 时，相对收益为负算「胜」。",
+    },
+    "winrate": {
+        "short": "胜率",
+        "title": "回测胜率",
+        "body": "阈值穿越事件中，按相对收益方向判定为「胜」的比例。"
+                "样本量少时点估计很不稳定，请同时看 95% 置信区间。",
+    },
+    "ci": {
+        "short": "95%CI",
+        "title": "Wilson 95% 置信区间",
+        "body": "对胜率的不确定性区间（Wilson 方法）。区间越宽，说明样本越少、胜率越不可靠，"
+                "不能把单一胜率点估计当成稳定概率。",
+    },
+    "signal": {
+        "short": "信号",
+        "title": "比值信号",
+        "body": "按固定阈值优先、否则滚动分位判断：比值过低→关注相对便宜的一方（A）；"
+                "过高→关注另一方（B）；中间为中性。仅供相对强弱研究，不构成交易建议。",
+    },
+    "avg_price": {
+        "short": "平均股价",
+        "title": "A股平均股价（800005）",
+        "body": "东方财富统计的 A 股整体平均股价水平，常用来观察市场赚钱效应与牛熊温度。"
+                "本站用其相对中长期均线的位置做偏牛/偏熊/震荡分箱，属于规则标签而非预测。",
+    },
+}
+
+
+def tip(key: str, label: str | None = None) -> str:
+    """生成带 ? 角标的术语标签；点击由前端弹框解释。"""
+    meta = TERMS.get(key)
+    if not meta:
+        return _esc(label or key)
+    text = label if label is not None else meta["short"]
+    return (
+        f'<span class="term">{_esc(text)}'
+        f'<button type="button" class="tip-btn" data-tip="{_esc(key)}" '
+        f'aria-label="解释：{_esc(meta["title"])}">?</button></span>'
+    )
+
+
+def tips_data_json() -> str:
+    payload = {k: {"title": v["title"], "body": v["body"]} for k, v in TERMS.items()}
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def tips_modal_html() -> str:
+    return """
+<div id="tipModal" class="tip-modal" hidden>
+  <div class="tip-backdrop" data-tip-close="1"></div>
+  <div class="tip-panel" role="dialog" aria-modal="true" aria-labelledby="tipTitle">
+    <div class="tip-head">
+      <h3 id="tipTitle"></h3>
+      <button type="button" class="tip-close" data-tip-close="1" aria-label="关闭">×</button>
+    </div>
+    <div id="tipBody" class="tip-body"></div>
+  </div>
+</div>
+"""
+
+
+TIPS_CSS = """
+.term{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.tip-btn{
+  width:14px;height:14px;padding:0;margin:0;border-radius:50%;
+  border:1px solid #cbd5e1;background:#f8fafc;color:#64748b;
+  font-size:10px;font-weight:800;line-height:1;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+  flex:0 0 auto;position:relative;top:0;
+}
+.tip-btn:hover,.tip-btn:focus-visible{border-color:#2563eb;color:#1d4ed8;background:#eff6ff;outline:none}
+.tip-modal{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:18px}
+.tip-modal[hidden]{display:none !important}
+.tip-backdrop{position:absolute;inset:0;background:rgba(15,23,42,.42)}
+.tip-panel{
+  position:relative;z-index:1;width:min(440px,100%);max-height:min(70vh,520px);
+  overflow:auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;
+  box-shadow:0 18px 50px rgba(15,23,42,.18);padding:16px 18px 18px;
+}
+.tip-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:8px}
+.tip-head h3{margin:0;font-size:16px;line-height:1.35;color:#111827}
+.tip-close{
+  width:28px;height:28px;border:1px solid #e5e7eb;border-radius:8px;background:#fff;
+  color:#6b7280;font-size:18px;line-height:1;cursor:pointer;
+}
+.tip-close:hover{background:#f8fafc;color:#111827}
+.tip-body{font-size:13.5px;line-height:1.75;color:#374151;white-space:pre-wrap}
+th .term, .stat-label .term, .mini-label .term, .ma-name .term{font:inherit;color:inherit}
+"""
+
+
+TIPS_JS = f"""
+(function(){{
+  var TERMS = {tips_data_json()};
+  var modal = document.getElementById('tipModal');
+  if(!modal) return;
+  var titleEl = document.getElementById('tipTitle');
+  var bodyEl = document.getElementById('tipBody');
+
+  function closeTip(){{
+    modal.hidden = true;
+    document.body.style.overflow = '';
+  }}
+  function openTip(key){{
+    var meta = TERMS[key];
+    if(!meta) return;
+    titleEl.textContent = meta.title || key;
+    bodyEl.innerHTML = meta.body || '';
+    modal.hidden = false;
+    document.body.style.overflow = 'hidden';
+  }}
+
+  document.addEventListener('click', function(e){{
+    var closer = e.target.closest('[data-tip-close]');
+    if(closer){{ closeTip(); return; }}
+    var btn = e.target.closest('[data-tip]');
+    if(!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openTip(btn.getAttribute('data-tip'));
+  }});
+  document.addEventListener('keydown', function(e){{
+    if(e.key === 'Escape' && !modal.hidden) closeTip();
+  }});
+}})();
+"""

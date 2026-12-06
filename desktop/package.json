@@ -1,0 +1,82 @@
+{
+  "name": "a-share-valuation-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A股宽基指数估值温度 · 桌面版",
+  "main": "main.js",
+  "author": "",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "smoke": "electron . --smoke",
+    "pack": "node scripts/run-builder.js --dir",
+    "dist": "node scripts/run-builder.js --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "rcedit": "^4.0.1"
+  },
+  "build": {
+    "appId": "com.local.ashare-valuation",
+    "productName": "A股估值温度",
+    "directories": {
+      "output": "dist"
+    },
+    "afterPack": "./scripts/afterPack.js",
+    "files": [
+      "main.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../",
+        "to": "backend",
+        "filter": [
+          "**/*.py",
+          "requirements.txt",
+          "static/**",
+          "seed/**",
+          "!desktop/**",
+          "!data/**",
+          "!output/**",
+          "!.trae/**",
+          "!**/__pycache__/**"
+        ]
+      }
+    ],
+    "icon": "build/icon.ico",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "A股估值温度",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.exe"
+    }
+  }
+}

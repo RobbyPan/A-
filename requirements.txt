@@ -1,0 +1,6 @@
+flask>=3.0
+pandas>=2.0
+numpy>=1.26
+requests>=2.31
+pillow>=10.0
+chinese_calendar>=1.10
