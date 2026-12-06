@@ -30,3 +30,6 @@ Thumbs.db
 
 # Duplicate seed at repo root (canonical copy lives in seed/)
 /avg_price_seed.csv
+
+# Local helper (optional; safe to commit if you prefer)
+# push.ps1 is committed so other machines can re-auth and push
