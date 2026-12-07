@@ -32,7 +32,7 @@
 
 - PE/PB 十年分位合成「估值温度」
 - 均线偏离、阶段判定、历史快照 SQLite
-- 比值监测、一图流、平均股价、ETF 规模、国家队等页面
+- 比值监测、一图流、平均股价、ETF 规模、国家队、美联储观察等页面
 - 数据来自韭圈儿 funddb 公开接口；默认监听 `127.0.0.1:8765`
 
 ## 必须安装的系统依赖
@@ -72,12 +72,27 @@ npm run dist
 
 产物在 `desktop/dist/`。
 
+## 新增外围模块：数据必须统一全量刷新（强制）
+
+首页「刷新数据」、`POST /api/refresh`、`python update.py` 共用 `update.run_update` → `_refresh_full_modules`。
+**禁止**做成「只有点开该页才抓数」作为唯一数据路径；用户不应在模块写完后再提醒你补挂刷新。
+
+清单（缺一不可）：
+
+1. 业务模块实现 `refresh_full(quiet=False) -> dict`（force 拉数 + 写 `data/full/` 缓存）
+2. 登记到 [`full_modules.py`](full_modules.py) 的 `FULL_MODULES` 与 `REQUIRED_FULL_KEYS`
+3. 页面默认读缓存；刷新按钮走 `POST /api/refresh`
+4. 跑 `python -m unittest tests.test_full_modules` 确认注册表未漏
+
+现有范例：`avg_price.refresh_full` / `guojia_dui.refresh_full` / `etf_scale.refresh_full` / `fed.refresh_full`。
+
 ## 不要做的事
 
 - 不要把 `data/`、`output/`、`node_modules/`、`dist/`、已安装的 `A股估值温度/` 目录提交进 git
 - 不要假设机器上已有全局 pip 包；优先用仓库 `.venv`
 - 不要改 `config.py` 里的业务阈值，除非用户明确要求
 - 不要对外网暴露端口；服务只绑本机
+- 不要新增外围页却不挂 `full_modules.py` 统一刷新
 
 ## 冒烟检查清单
 

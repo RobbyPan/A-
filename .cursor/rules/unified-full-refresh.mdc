@@ -1,0 +1,27 @@
+---
+description: 外围模块必须挂统一全量刷新，禁止只点开页面才抓数
+alwaysApply: true
+---
+
+# 统一全量数据刷新（强制）
+
+本仓库外围页（平均股价 / 国家队 / ETF规模 / 美联储 / 以后任何新模块）的数据获取必须走统一链路，**不要**做成「只有点开该页才首次抓取」作为唯一路径。
+
+## 必须做
+
+1. 业务模块实现 `refresh_full(quiet: bool = False) -> dict`：内部 `force=True` 拉数，写入 `data/full/*.json`（或该模块约定缓存）。
+2. 在 [`full_modules.py`](full_modules.py) 的 `FULL_MODULES` **和** `REQUIRED_FULL_KEYS` 各登记一项。
+3. 页面默认 `load_payload_cache()`（或等价只读缓存）；无缓存时可兜底拉一次，但正式更新靠统一刷新。
+4. 页内「刷新」按钮调用 `POST /api/refresh`（与首页「刷新数据」、`python update.py` 同一套），不要只调本模块 `/api/xxx?refresh=1` 当作唯一更新方式。
+5. 导航入口、README/AGENTS 如有模块列表一并更新。
+
+## 禁止
+
+- 只在 `*_view.py` / 首次 `GET` 时抓远程数据，却不挂进 `update.run_update` → `_refresh_full_modules`
+- 新增模块后忘记改 `full_modules.py`（单测 `tests/test_full_modules.py` 会挡）
+
+## 检查
+
+```powershell
+python -m unittest tests.test_full_modules
+```

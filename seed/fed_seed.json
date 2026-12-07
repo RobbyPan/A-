@@ -1,0 +1,34 @@
+{
+  "generated_at": "",
+  "calendar": {},
+  "target": {
+    "lower": 3.75,
+    "upper": 4.0,
+    "mid": 3.875,
+    "label": "3.75% – 4.00%",
+    "source": "seed"
+  },
+  "hero": {
+    "next_meeting": null,
+    "days_to": null,
+    "target_label": "3.75% – 4.00%",
+    "scenario": "—",
+    "scenario_prob": null,
+    "actions": [],
+    "target_dist": []
+  },
+  "fedwatch": {
+    "current_upper": 4.0,
+    "current_lower": 3.75,
+    "meetings": []
+  },
+  "indicators": [],
+  "macro_lean": "—",
+  "cross_assets": [],
+  "cross_note": "Fed 预期 → 美元/美债 → 北向与成长风格风险偏好（仅供研究）。",
+  "settlements": {},
+  "prob_source": "seed",
+  "prob_note": "种子占位。联网后点「刷新数据」拉取 CME 概率、宏观指标与外围报价。",
+  "errors": [],
+  "source_note": "概率来自 CME 联邦基金期货（FedWatch 近似）；宏观来自 Trading Economics；美元/人民币来自东方财富或新浪；美债来自 Trading Economics。"
+}

@@ -891,6 +891,7 @@ def render_guojia_dui_page(code: str = "") -> str:
     <div class="gjd-actions">
       <button class="btn primary" id="btnGjdRefresh" type="button">刷新数据</button>
 <a class="btn" href="/">返回首页</a>
+<a class="btn" href="/fed">美联储</a>
 <a class="btn" href="/etf-scale">ETF规模</a>
 <a class="btn" href="/avg-price">平均股价</a>
 <a class="btn" href="/ratios">比值监测</a>

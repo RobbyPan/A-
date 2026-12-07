@@ -307,6 +307,7 @@ def render_etf_scale_page(code: str = "") -> str:
     <div class="scale-actions">
       <button class="btn primary" id="btnScaleRefresh" type="button">刷新数据</button>
       <a class="btn" href="/">返回首页</a>
+      <a class="btn" href="/fed">美联储</a>
       <a class="btn" href="/guojia-dui">国家队</a>
     </div>
   </header>

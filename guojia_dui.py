@@ -1355,6 +1355,39 @@ def save_payload_cache(payload: dict) -> None:
     os.replace(tmp, PAYLOAD_CACHE)
 
 
+def refresh_full(quiet: bool = False) -> dict:
+    """统一全量刷新入口：由 update.run_update / POST /api/refresh 调用。"""
+    payload = build_payload(force=True)
+    save_payload_cache(payload)
+    kline_note = prefetch_day_klines(force=True)
+    intraday_note = prefetch_intraday_klines(force=True)
+    summary = payload.get("summary") or {}
+    note = {
+        "ok": True,
+        "status": summary.get("status") or "",
+        "trade_date": payload.get("trade_date") or "",
+        "bars": (payload.get("hist_span") or {}).get("bars"),
+        "kline_ok": kline_note.get("ok"),
+        "kline_total": kline_note.get("total"),
+        "intraday_ok": intraday_note.get("ok"),
+        "intraday_total": intraday_note.get("total"),
+        "error": "；".join(
+            (payload.get("hist_errors") or [])
+            + (kline_note.get("errors") or [])
+            + (intraday_note.get("errors") or [])
+        ),
+    }
+    if not quiet:
+        print(
+            f"[全量] 国家队 {payload.get('trade_date') or '—'} "
+            f"{summary.get('status') or '—'} "
+            f"样本 {(payload.get('hist_span') or {}).get('bars') or 0} 日 · "
+            f"日K {kline_note.get('ok')}/{kline_note.get('total')} · "
+            f"分时 {intraday_note.get('ok')}/{intraday_note.get('total')}"
+        )
+    return note
+
+
 def load_payload_cache() -> dict | None:
     if not PAYLOAD_CACHE.exists():
         return None

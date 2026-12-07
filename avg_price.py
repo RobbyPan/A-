@@ -345,3 +345,22 @@ def build_payload(period: str = "day", force: bool = False) -> dict:
         {"key": k, "label": PERIOD_LABELS[k]} for k in PERIODS
     ]
     return payload
+
+
+def refresh_full(quiet: bool = False) -> dict:
+    """统一全量刷新入口：由 update.run_update / POST /api/refresh 调用。"""
+    df, status, err = fetch_daily(force=True)
+    latest = ""
+    if len(df):
+        latest = pd.Timestamp(df["date"].iloc[-1]).strftime("%Y-%m-%d")
+    note = {
+        "ok": status == "live" or not err,
+        "status": status,
+        "rows": int(len(df)),
+        "latest": latest,
+        "error": err or "",
+    }
+    if not quiet:
+        extra = f"（{err}）" if err else ""
+        print(f"[全量] 平均股价 {status} {len(df)} 根，最新 {latest}{extra}")
+    return note

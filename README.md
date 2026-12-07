@@ -1,6 +1,6 @@
 # A股宽基指数估值温度
 
-一个只覆盖 A 股宽基指数的本地估值监测工具：用 PE / PB 的十年历史分位合成“估值温度”，叠加 15 / 30 / 60 / 120 日均线偏离率，把每个指数放进“温度 × 趋势”坐标与阶段分箱里；每个交易日 17:30 后自动检查并按规则抓取，每日快照存入本地 SQLite、最多保留二十年；另有比值监测、一图流、平均股价、ETF 规模、国家队等页面；可通过 Electron 打包成桌面应用。
+一个只覆盖 A 股宽基指数的本地估值监测工具：用 PE / PB 的十年历史分位合成“估值温度”，叠加 15 / 30 / 60 / 120 日均线偏离率，把每个指数放进“温度 × 趋势”坐标与阶段分箱里；每个交易日 17:30 后自动检查并按规则抓取，每日快照存入本地 SQLite、最多保留二十年；另有比值监测、一图流、平均股价、ETF 规模、国家队、美联储观察等页面；可通过 Electron 打包成桌面应用。
 
 本文档以当前代码实现为准，未实现的内容不会出现在这里。
 
@@ -60,6 +60,7 @@ python -m venv .venv
 10. [启动方式](#10-启动方式)
 11. [Electron 桌面应用与打包](#11-electron-桌面应用与打包)
 12. [已知限制](#12-已知限制)
+13. [更新记录](#13-更新记录) · 详见 [`CHANGELOG.md`](./CHANGELOG.md)
 
 ---
 
@@ -80,6 +81,8 @@ A-/
 ├─ avg_price.py / avg_price_view.py  A股平均股价（800005）K线
 ├─ etf_scale.py / etf_scale_view.py  ETF 规模相关页
 ├─ guojia_dui.py / guojia_dui_view.py 国家队相关页
+├─ fed.py / fed_view.py              美联储观察（议息概率 / 指标 / FOMC 日历）
+├─ full_modules.py         外围模块统一全量刷新注册表（新增模块必改）
 ├─ glossary.py             名词解释
 ├─ onecard.py              一图流 PNG 生成
 ├─ trading_calendar.py     A股交易日历（周末 + 法定节假日）
@@ -388,7 +391,21 @@ PB 分位 = pct(PB)
    - 两种情况都**不会**把旧日期数据记成 T，快照按各自真实日期入库；
 8. 写库、按 `as_of` 裁剪到 `HISTORY_YEARS` 年；
 9. 生成 `output/index.html`、`latest.csv`、`latest.json`、`ratios.json`；
-10. 写 `state.json`。
+10. 按 [`full_modules.py`](./full_modules.py) 统一刷新外围模块（平均股价 / 国家队 / ETF 规模 / 美联储等），写入 `data/full/*.json`；
+11. 写 `state.json`。
+
+### 5.6 外围模块统一全量刷新
+
+首页「刷新数据」、`POST /api/refresh`、`python update.py` 共用同一套 `_refresh_full_modules`。
+
+| 要求 | 说明 |
+|---|---|
+| `refresh_full(quiet=False)` | 各业务模块实现；内部 `force=True` 拉数并写缓存 |
+| 登记注册表 | `FULL_MODULES` 与 `REQUIRED_FULL_KEYS` 同步维护 |
+| 页面默认读缓存 | 无缓存时可兜底拉一次；正式更新靠统一刷新 |
+| 页内刷新按钮 | 走 `POST /api/refresh`，不要只调本模块 `?refresh=1` |
+
+单测：`python -m unittest tests.test_full_modules`。Agent 约束见 `AGENTS.md` 与 `.cursor/rules/unified-full-refresh.mdc`。
 
 ### 5.4 失败与超时
 
@@ -599,9 +616,13 @@ B 区间收益 = B[t+H] / B[t] − 1
 自上而下：
 
 1. **顶部工具栏**
-   - 「刷新数据」：`POST /api/refresh`，按钮在更新期间禁用；
+   - 「刷新数据」：`POST /api/refresh`，按钮在更新期间禁用（同时刷新宽基估值与全部外围模块）；
    - 「历史数据」→ `/history`；
    - 「比值监测」→ `/ratios`；
+   - 「平均股价」→ `/avg-price`；
+   - 「国家队」→ `/guojia-dui`；
+   - 「ETF规模」→ `/etf-scale`；
+   - 「美联储」→ `/fed`；
    - 「生成一图流」→ `/api/onecard`（新窗口打开 PNG）；
    - 右侧状态文字（`#appStatus`）；
 2. **均线显示开关**：15/30/60/120 四个复选框，可全选、单选或多选；选择写入 `localStorage["aStockMaSelection"]`；图表虚线、卡片均线块、明细表均线标签同步显隐；
@@ -634,19 +655,29 @@ B 区间收益 = B[t+H] / B[t] − 1
   - 滚动分位回测表：样本数、平均相对收益、胜率；
   - 历史不足十年时提示“阈值稳定性偏弱”。
 
-### 8.4 一图流
+### 8.4 美联储观察 `/fed`
 
-`onecard.generate_onecard()` 直接读 `output/latest.json`，用 Pillow 绘制，不依赖浏览器截图：
+- 下次 FOMC 议息倒计时、当前目标利率区间、市场主场景概率；
+- 数据随首页「刷新数据」/ `update.py` 统一全量更新，写入 `data/full/fed.json`；打开本页默认只读缓存；
+- 由 CME 30 日联邦基金期货结算价按 FedWatch 方法近似的加息/维持/降息分布与后续会议路径（CME 不可达时回退金十转载）；
+- 双支柱宏观指标（核心 CPI、失业率、非农、时薪、初请等）及相对前值的鹰/鸽标签；
+- 全年 FOMC 日历（含 SEP·点阵图 / 发布会标记）；
+- 关联外围：美元指数、美债 2Y/10Y、离岸人民币等。
 
-- 宽 1440 px；
-- 头部 236 px：标题、口径说明、数据日期、生成时间、4 个 KPI（全市场温度、中位温度、低估数量、高估数量）；
-- 主体两列，卡片高 122 px，按温度升序；
-- 每张卡：名称/代码、温度、温度条、阶段徽标、PE/PB 分位、4 条均线偏离；
-- 页脚 74 px：免责声明；
-- 输出 `output/onecard_YYYYmmdd_HHMMSS.png`；
-- 中文字体使用 `C:/Windows/Fonts/msyh.ttc` 与 `msyhbd.ttc`，字体对象带缓存。
+### 8.5 一图流
 
-### 8.5 提示页
+`onecard.generate_onecard()` 用 Pillow 汇总各模块主信息，不依赖浏览器截图：
+
+- 宽 1600 px；优先读本地缓存 / `latest.json` / `ratios.json`；
+- **顶部**：国家队「异常放量」明细横幅（有异常才显示：篮子倍数 + 个券成交）；
+- **全市场温度**：万得全A 温度 / 分区 / 阶段 / PE·PB + 中位·低估·高估；
+- **比值监测**：创业板 / 中证红利 最新比值、信号、阈值与近三年曲线；
+- **平均股价季K**：800005 收盘 + MA，全历史约 2001 年至今；
+- **国家队**：整体宽基 ETF 近 120 日成交额柱图（异常日标红，黄线 20 日均）；
+- **美联储**：下次议息加息 / 降息 / 维持概率条；
+- 输出 `output/onecard_YYYYmmdd_HHMMSS.png`；中文字体 `msyh.ttc` / `msyhbd.ttc`。
+
+### 8.6 提示页
 
 当 `output/index.html` 不存在（例如首次安装在收盘前打开、或抓取全部失败）时，`GET /` 返回提示页：
 
@@ -666,6 +697,8 @@ B 区间收益 = B[t+H] / B[t] − 1
 | GET | `/ratios` | 比值监测页 |
 | GET | `/avg-price` | A股平均股价（800005）K线页，支持日/周/月/季/年 |
 | GET | `/api/avg-price?period=day&refresh=0` | 800005 K线 JSON（period=day/week/month/quarter/year） |
+| GET | `/fed` | 美联储观察页 |
+| GET | `/api/fed?refresh=0` | 美联储观察 JSON（概率 / 指标 / 日历 / 外围） |
 | GET | `/api/status` | 更新状态、数据日期、生成时间 |
 | POST | `/api/refresh` | 手动更新（按目标交易日校验） |
 | POST | `/api/cleanup` | 表单参数 `start`、`end`，删除区间快照 |
@@ -825,5 +858,14 @@ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-
 3. **部分指数滞后**：程序按指数分别判断覆盖率；滞后的指数会保留其真实日期，并在横幅中列出，不会整批丢弃。
 4. **中证A500 模拟历史**：依赖 `data_start` 截断，若接口行为变化需要同步调整配置。
 5. **比值回测样本有限**：阈值穿越事件数量不多，置信区间较宽；固定阈值存在漂移，页面同时给出滚动分位作为参照，不构成交易建议。
-6. **桌面应用依赖系统 Python**：未打包 Python 运行时，换机器需要先安装依赖。
-7. **数据仅供研究**：本工具只做估值与趋势记录，不构成投资建议。
+6. **美联储概率依赖外网**：优先 CME FedWatch 结算价；国内不可达时回退金十等转载，概率为市场定价近似，非美联储承诺。
+7. **桌面应用依赖系统 Python**：未打包 Python 运行时，换机器需要先安装依赖；用户数据在 `%APPDATA%\a-share-valuation-desktop\`，升级安装后若首页仍无新入口，点一次「刷新数据」即可重写 `index.html`。
+8. **数据仅供研究**：本工具只做估值与趋势记录，不构成投资建议。
+
+---
+
+## 13. 更新记录
+
+完整条目见 [`CHANGELOG.md`](./CHANGELOG.md)。最近一次：
+
+**2026-12-07** — 新增美联储观察页；外围模块统一全量刷新注册表；一图流改为导出各模块主信息（全市场温度、创业板/中证红利、平均股价全历史季K、国家队成交与异常放量顶栏、美联储概率）。

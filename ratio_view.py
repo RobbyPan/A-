@@ -302,7 +302,8 @@ def render_ratio_page() -> str:
         <title>比值监测</title><style>{MAIN_CSS}{RATIO_CSS}{TIPS_CSS}</style></head>
         <body><div class="wrap"><header class="history-head"><div><div class="kicker">比值监测</div>
         <h1>暂时没有比值数据</h1><p class="sub">请先回到首页点击“刷新数据”，或运行 python update.py。</p></div>
-        <a class="btn" href="/">返回首页</a></header></div>{tips_modal_html()}<script>{TIPS_JS}</script></body></html>"""
+        <a class="btn" href="/">返回首页</a>
+      <a class="btn" href="/fed">美联储</a></header></div>{tips_modal_html()}<script>{TIPS_JS}</script></body></html>"""
 
     report = json.loads(path.read_text(encoding="utf-8"))
     pairs = report.get("pairs", [])
@@ -351,6 +352,7 @@ def render_ratio_page() -> str:
     </div>
     <div class="history-actions">
       <a class="btn" href="/">返回首页</a>
+      <a class="btn" href="/fed">美联储</a>
       <a class="btn" href="/api/ratios" target="_blank">查看 JSON</a>
     </div>
   </header>

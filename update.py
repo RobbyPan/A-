@@ -216,88 +216,18 @@ def run_update(quiet: bool = False, expected_date: str | None = None) -> dict:
 
 
 def _refresh_full_modules(quiet: bool = False) -> dict:
-    """与指数同一轮更新：平均股价、国家队都拉全量并写入统一缓存。"""
+    """按 full_modules.FULL_MODULES 注册表统一刷新外围模块（漏登记 = 漏更新）。"""
+    from full_modules import FULL_MODULES
+
     notes: dict = {}
-    try:
-        from avg_price import fetch_daily
-
-        df, status, err = fetch_daily(force=True)
-        latest = pd.Timestamp(df["date"].iloc[-1]).strftime("%Y-%m-%d") if len(df) else ""
-        notes["avg_price"] = {
-            "ok": status == "live" or not err,
-            "status": status,
-            "rows": int(len(df)),
-            "latest": latest,
-            "error": err or "",
-        }
-        if not quiet:
-            extra = f"（{err}）" if err else ""
-            print(f"[全量] 平均股价 {status} {len(df)} 根，最新 {latest}{extra}")
-    except Exception as exc:  # noqa: BLE001
-        notes["avg_price"] = {"ok": False, "error": str(exc)}
-        if not quiet:
-            print(f"[全量] 平均股价失败：{exc}")
-
-    try:
-        from guojia_dui import (
-            build_payload,
-            prefetch_day_klines,
-            prefetch_intraday_klines,
-            save_payload_cache,
-        )
-
-        payload = build_payload(force=True)
-        save_payload_cache(payload)
-        kline_note = prefetch_day_klines(force=True)
-        intraday_note = prefetch_intraday_klines(force=True)
-        summary = payload.get("summary") or {}
-        notes["guojia"] = {
-            "ok": True,
-            "status": summary.get("status") or "",
-            "trade_date": payload.get("trade_date") or "",
-            "bars": (payload.get("hist_span") or {}).get("bars"),
-            "kline_ok": kline_note.get("ok"),
-            "kline_total": kline_note.get("total"),
-            "intraday_ok": intraday_note.get("ok"),
-            "intraday_total": intraday_note.get("total"),
-            "error": "；".join(
-                (payload.get("hist_errors") or [])
-                + (kline_note.get("errors") or [])
-                + (intraday_note.get("errors") or [])
-            ),
-        }
-        if not quiet:
-            print(
-                f"[全量] 国家队 {payload.get('trade_date') or '—'} "
-                f"{summary.get('status') or '—'} "
-                f"样本 {(payload.get('hist_span') or {}).get('bars') or 0} 日 · "
-                f"日K {kline_note.get('ok')}/{kline_note.get('total')} · "
-                f"分时 {intraday_note.get('ok')}/{intraday_note.get('total')}"
-            )
-    except Exception as exc:  # noqa: BLE001
-        notes["guojia"] = {"ok": False, "error": str(exc)}
-        if not quiet:
-            print(f"[全量] 国家队失败：{exc}")
-
-    try:
-        from etf_scale import prefetch_etf_scales
-
-        # 规模曲线较重：统一更新默认预拉前 6 只 + 默认页缓存，其余点开再补
-        scale_note = prefetch_etf_scales(force=True, limit=6)
-        notes["etf_scale"] = {
-            "ok": True,
-            "scale_ok": scale_note.get("ok"),
-            "scale_total": scale_note.get("total"),
-            "error": "；".join(scale_note.get("errors") or []),
-        }
-        if not quiet:
-            print(
-                f"[全量] ETF规模 {scale_note.get('ok')}/{scale_note.get('total')}"
-            )
-    except Exception as exc:  # noqa: BLE001
-        notes["etf_scale"] = {"ok": False, "error": str(exc)}
-        if not quiet:
-            print(f"[全量] ETF规模失败：{exc}")
+    for mod in FULL_MODULES:
+        key, title, refresh = mod["key"], mod["title"], mod["refresh"]
+        try:
+            notes[key] = refresh(quiet=quiet)
+        except Exception as exc:  # noqa: BLE001
+            notes[key] = {"ok": False, "error": str(exc)}
+            if not quiet:
+                print(f"[全量] {title}失败：{exc}")
 
     try:
         from config import DATA_DIR

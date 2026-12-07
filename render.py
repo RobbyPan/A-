@@ -576,6 +576,7 @@ def render(items: list[dict], as_of: str, generated_at: str, notice: str = "") -
         <a class="btn app-only" href="/avg-price">平均股价</a>
         <a class="btn app-only" href="/guojia-dui">国家队</a>
         <a class="btn app-only" href="/etf-scale">ETF规模</a>
+        <a class="btn app-only" href="/fed">美联储</a>
         <a class="btn app-only" href="/api/onecard" target="_blank">生成一图流</a>
         <span class="app-status" id="appStatus"></span>
       </div>

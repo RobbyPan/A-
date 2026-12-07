@@ -355,3 +355,18 @@ def prefetch_etf_scales(force: bool = False, limit: int | None = None) -> dict:
             save_payload_cache(last_payload)
         errors.append(f"cache:{exc}")
     return {"ok": ok, "total": len(items), "errors": errors[:8]}
+
+
+def refresh_full(quiet: bool = False) -> dict:
+    """统一全量刷新入口：由 update.run_update / POST /api/refresh 调用。"""
+    # 规模曲线较重：统一更新默认预拉前 6 只 + 默认页缓存，其余点开再补
+    scale_note = prefetch_etf_scales(force=True, limit=6)
+    note = {
+        "ok": True,
+        "scale_ok": scale_note.get("ok"),
+        "scale_total": scale_note.get("total"),
+        "error": "；".join(scale_note.get("errors") or []),
+    }
+    if not quiet:
+        print(f"[全量] ETF规模 {scale_note.get('ok')}/{scale_note.get('total')}")
+    return note

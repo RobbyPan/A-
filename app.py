@@ -244,6 +244,31 @@ def api_etf_scale():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+@app.route("/fed")
+def fed():
+    from fed_view import render_fed_page
+
+    return render_fed_page()
+
+
+@app.route("/api/fed")
+def api_fed():
+    """默认读统一缓存；refresh=1 时单独重拉（一般请用 POST /api/refresh）。"""
+    from fed import build_payload, load_payload_cache
+
+    force = request.args.get("refresh") in ("1", "true", "yes")
+    try:
+        if force:
+            data = build_payload(force=True)
+        else:
+            data = load_payload_cache()
+            if not data:
+                data = build_payload(force=False)
+        return jsonify({"ok": True, "data": data})
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @app.route("/api/guojia-dui")
 def api_guojia_dui():
     from guojia_dui import load_payload_cache
@@ -340,11 +365,18 @@ def api_history_csv():
 
 @app.route("/api/onecard")
 def api_onecard():
-    from onecard import generate_onecard
+    import importlib
+
+    import onecard as onecard_mod
 
     try:
-        path = generate_onecard()
-        return send_file(path, mimetype="image/png", max_age=0)
+        # 开发时改完 onecard.py 不重启也能出新图
+        importlib.reload(onecard_mod)
+        path = onecard_mod.generate_onecard()
+        resp = send_file(path, mimetype="image/png", max_age=0)
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        resp.headers["Pragma"] = "no-cache"
+        return resp
     except Exception as exc:  # noqa: BLE001
         return jsonify({"ok": False, "error": str(exc)}), 500
 

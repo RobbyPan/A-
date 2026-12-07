@@ -314,6 +314,7 @@ def render_avg_price_page(period: str = "day") -> str:
     <div class="avg-actions">
       <button class="btn primary" id="btnAvgRefresh" type="button">刷新数据</button>
       <a class="btn" href="/">返回首页</a>
+      <a class="btn" href="/fed">美联储</a>
       <a class="btn" href="/ratios">比值监测</a>
     </div>
   </header>
