@@ -259,16 +259,14 @@ def _fetch_quotes_sina() -> dict[str, dict]:
 
 
 def fetch_quotes() -> tuple[dict[str, dict], str]:
-    """优先东财（含主力净额），失败则回退新浪成交额。"""
+    """优先东财（含主力净额），失败则回退新浪成交额。东财易断线，只试一次后快速切新浪。"""
     last_err = ""
-    for attempt in range(REQUEST_RETRIES):
-        try:
-            out = _fetch_quotes_eastmoney()
-            if out:
-                return out, "eastmoney"
-        except Exception as exc:  # noqa: BLE001
-            last_err = str(exc)
-            time.sleep(0.35 * (attempt + 1))
+    try:
+        out = _fetch_quotes_eastmoney()
+        if out:
+            return out, "eastmoney"
+    except Exception as exc:  # noqa: BLE001
+        last_err = str(exc)
     try:
         out = _fetch_quotes_sina()
         if out:

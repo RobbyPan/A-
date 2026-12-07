@@ -6,13 +6,14 @@ from __future__ import annotations
 import math
 import os
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
 import requests
 
 from config import DATA_DIR, REQUEST_RETRIES, REQUEST_TIMEOUT, USER_AGENT
+from trading_calendar import latest_trading_day
 
 CODE = "800005"
 NAME = "A股平均股价"
@@ -132,10 +133,11 @@ def _klines_to_frame(klines: list) -> pd.DataFrame:
     return df
 
 
-def _download_klines() -> list:
+def _download_klines(fast: bool = False) -> list:
     """全量日K。限制样本量并轮换节点，降低 RemoteDisconnected。"""
-    # 约 40 年日K足够；过大 lmt 易被对端直接掐断
-    limits = (12000, 8000, 5000)
+    # 约 40 年日K足够；过大 lmt 易被对端直接掐断。fast=统一刷新失败快回退缓存
+    limits = (5000,) if fast else (12000, 8000, 5000)
+    urls = KLINE_URLS[:2] if fast else KLINE_URLS
     headers = {
         "User-Agent": USER_AGENT,
         "Referer": QUOTE_PAGE,
@@ -145,7 +147,7 @@ def _download_klines() -> list:
     last_err: Exception | None = None
     attempt = 0
     for limit in limits:
-        for url in KLINE_URLS:
+        for url in urls:
             attempt += 1
             params = {
                 "secid": SECID,
@@ -161,7 +163,7 @@ def _download_klines() -> list:
                 "_": int(time.time() * 1000),
             }
             try:
-                resp = requests.get(url, params=params, headers=headers, timeout=(8, 40))
+                resp = requests.get(url, params=params, headers=headers, timeout=(5, 18))
                 resp.raise_for_status()
                 payload = resp.json()
                 klines = (payload.get("data") or {}).get("klines") or []
@@ -170,14 +172,22 @@ def _download_klines() -> list:
                 return klines
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
-                time.sleep(0.6 * min(attempt, 4))
+                time.sleep(0.25 if fast else 0.6 * min(attempt, 4))
     raise RuntimeError(str(last_err) if last_err else "无法获取 800005 日K")
+
+
+def _cache_covers_latest(df: pd.DataFrame | None) -> bool:
+    if df is None or not len(df):
+        return False
+    latest = pd.Timestamp(df["date"].iloc[-1]).date()
+    return latest >= latest_trading_day(date.today())
 
 
 def fetch_daily(force: bool = False) -> tuple[pd.DataFrame, str, str]:
     """返回 (日K DataFrame, status, error)。status: live / cache。
 
     页面只读全量缓存；接口失败时回退上一交易日缓存/种子。
+    统一刷新时若缓存已覆盖最近交易日则不再打东财（节点易断、重试很慢）。
     """
     cached = _read_cache()
     if cached is None:
@@ -191,9 +201,12 @@ def fetch_daily(force: bool = False) -> tuple[pd.DataFrame, str, str]:
             return cached, "cache", ""
         raise RuntimeError("尚无全量缓存，将在统一更新时抓取")
 
+    if _cache_covers_latest(cached):
+        return cached, "cache", ""
+
     last_err = ""
     try:
-        df = _klines_to_frame(_download_klines())
+        df = _klines_to_frame(_download_klines(fast=True))
         _write_cache(df)
         return df, "live", ""
     except Exception as exc:  # noqa: BLE001

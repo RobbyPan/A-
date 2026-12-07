@@ -15,7 +15,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from config import DATA_DIR, REQUEST_INTERVAL, USER_AGENT
+from config import DATA_DIR, USER_AGENT
 from guojia_dui import ETF_BASKET, _basket_item, _read_day_kline_cache
 
 CACHE_DIR = DATA_DIR / "raw" / "etf_scale"
@@ -119,8 +119,8 @@ def fetch_gmbd(code: str, force: bool = False) -> pd.DataFrame:
     raise RuntimeError(str(last_err) if last_err else f"{code} 规模变动拉取失败")
 
 
-# 统一刷新只补最近几页（约一个多月），与本地长历史合并；无缓存时仍拉满 pages
-NAV_REFRESH_PAGES = 2
+# 统一刷新只补最近 1 页（约 20 个交易日），与本地长历史合并；无缓存时仍拉满 pages
+NAV_REFRESH_PAGES = 1
 
 
 def _read_nav_cache(code: str) -> pd.DataFrame | None:
@@ -240,8 +240,8 @@ def build_series(code: str, force: bool = False, head_pages: int = 0) -> pd.Data
         except Exception:
             pass
 
-    # 增量刷新仍更新季报份额（单次请求），净值只补最近几页
-    gmbd = fetch_gmbd(code, force=force or head_pages > 0)
+    # 季报份额变动低频：增量刷新复用本地 gmbd；净值只补最近几页
+    gmbd = fetch_gmbd(code, force=force)
     nav = fetch_nav_history(code, force=force, head_pages=0 if force else head_pages)
     day = _read_day_kline_cache(code)
 
@@ -386,6 +386,8 @@ def prefetch_etf_scales(
     head_pages: int = 0,
 ) -> dict:
     """统一更新时预拉观察池规模曲线。head_pages>0 时只补最近净值页。"""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     ok = 0
     errors: list[str] = []
     items = list(ETF_BASKET[:limit] if limit else ETF_BASKET)
@@ -394,13 +396,20 @@ def prefetch_etf_scales(
         if extra:
             items.append(extra)
     last_payload = None
-    for item in items:
-        try:
-            time.sleep(max(0.15, REQUEST_INTERVAL * 0.5))
-            last_payload = build_payload(item["code"], force=force, head_pages=head_pages)
-            ok += 1
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{item['code']}:{exc}")
+
+    def _one(item: dict) -> dict:
+        return build_payload(item["code"], force=force, head_pages=head_pages)
+
+    workers = min(4, max(1, len(items)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = {pool.submit(_one, it): it for it in items}
+        for fut in as_completed(futs):
+            item = futs[fut]
+            try:
+                last_payload = fut.result()
+                ok += 1
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{item['code']}:{exc}")
     # 缓存默认标的页，便于首屏秒开（上面已增量写过序列，这里只读缓存）
     try:
         payload = build_payload(DEFAULT_CODE, force=False)

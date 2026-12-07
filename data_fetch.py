@@ -143,11 +143,12 @@ def fetch_index_bundle(code: str, start: str | None = None):
             pb_df = df[["date", "pb", "close"]].copy()
             _write_cache(pe_df, code, "pe")
             _write_cache(pb_df, code, "pb")
-            time.sleep(REQUEST_INTERVAL)
+            # 并行刷新时缩短间隔；串行路径仍有限流效果
+            time.sleep(max(0.08, REQUEST_INTERVAL * 0.35))
             return pe_df, pb_df, "live", None
         except Exception as exc:  # noqa: BLE001
             last_err = exc
-            time.sleep(1.2 * (attempt + 1))
+            time.sleep(0.6 * (attempt + 1))
 
     # 回退：旧接口各抓一次
     try:

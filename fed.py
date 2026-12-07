@@ -1011,8 +1011,14 @@ def load_payload_cache() -> dict | None:
     return _load_json(PAYLOAD_CACHE)
 
 
-def build_payload(force: bool = False) -> dict:
-    """组装美联储观察页完整 payload；尽力而为，部分失败不阻断。"""
+def build_payload(force: bool = False, force_prob: bool | None = None) -> dict:
+    """组装美联储观察页完整 payload；尽力而为，部分失败不阻断。
+
+    force=True：指标/外围/概率全刷。
+    force_prob：只强制刷新议息概率（统一刷新默认 True），宏观指标仍走 TTL 缓存。
+    """
+    if force_prob is None:
+        force_prob = force
     errors: list[str] = []
     calendar = fomc_calendar()
 
@@ -1044,7 +1050,7 @@ def build_payload(force: bool = False) -> dict:
     settlements_meta = {}
     try:
         # 国内优先金十转载；成功则不再等待 CME
-        j10 = fetch_jin10_fedwatch(current_upper=current_upper, force=force)
+        j10 = fetch_jin10_fedwatch(current_upper=current_upper, force=force_prob)
         fedwatch = j10.get("fedwatch") or fedwatch
         prob_source = "jin10_cme_fedwatch"
         as_of = j10.get("as_of") or ""
@@ -1062,7 +1068,7 @@ def build_payload(force: bool = False) -> dict:
         }
     except Exception as j10_exc:  # noqa: BLE001
         try:
-            settlements = fetch_cme_settlements(force=force)
+            settlements = fetch_cme_settlements(force=force_prob)
             settlements_meta = {
                 "trade_date": settlements.get("trade_date"),
                 "fetched_at": settlements.get("fetched_at"),
@@ -1148,8 +1154,11 @@ def build_payload(force: bool = False) -> dict:
 
 
 def refresh_full(quiet: bool = False) -> dict:
-    """统一全量刷新入口：由 update.run_update / POST /api/refresh 调用。"""
-    payload = build_payload(force=True)
+    """统一全量刷新入口：由 update.run_update / POST /api/refresh 调用。
+
+    宏观指标 / 外围资产尊重小时级缓存；议息概率每次强制更新。
+    """
+    payload = build_payload(force=False, force_prob=True)
     hero = payload.get("hero") or {}
     note = {
         "ok": bool((payload.get("fedwatch") or {}).get("meetings"))

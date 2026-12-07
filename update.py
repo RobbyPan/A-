@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -21,9 +22,17 @@ from config import INDICES, OUT_DIR
 from data_fetch import fetch_index_bundle
 from render import render
 
+# 指数接口并行度：过高易被限流，过低仍接近串行
+INDEX_FETCH_WORKERS = 4
+
 
 def _snapshot_row(rec: dict) -> dict:
     return {key: rec.get(key) for key in store.COLUMNS}
+
+
+def _fetch_one_index(item: dict) -> tuple[dict, object, object, str, str | None]:
+    pe_df, pb_df, bundle_status, bundle_err = fetch_index_bundle(item["code"])
+    return item, pe_df, pb_df, bundle_status, bundle_err
 
 
 def run_update(quiet: bool = False, expected_date: str | None = None) -> dict:
@@ -52,15 +61,32 @@ def run_update(quiet: bool = False, expected_date: str | None = None) -> dict:
 
     # 全量回填长历史快照更耗时，放宽整轮截止时间
     deadline = started + timedelta(seconds=900 if full_rebuild else 180)
-    for item in sorted(INDICES, key=lambda x: x.get("order", 999)):
+    index_list = sorted(INDICES, key=lambda x: x.get("order", 999))
+    fetched: list[tuple] = []
+
+    with ThreadPoolExecutor(max_workers=INDEX_FETCH_WORKERS) as pool:
+        futs = {pool.submit(_fetch_one_index, item): item for item in index_list}
+        for fut in as_completed(futs):
+            if datetime.now() > deadline:
+                for pending in futs:
+                    pending.cancel()
+                failed.append("整体抓取超时，本轮提前结束")
+                if not quiet:
+                    print("[超时] 整体抓取超时，本轮提前结束")
+                break
+            item = futs[fut]
+            name, code = item["name"], item["code"]
+            try:
+                fetched.append(fut.result())
+            except Exception as exc:  # noqa: BLE001
+                failed.append(f"{name} ({code}): {exc}")
+                if not quiet:
+                    print(f"[跳过] {name:<6s} {code:<11s} {exc}")
+
+    fetched.sort(key=lambda row: row[0].get("order", 999))
+    for item, pe_df, pb_df, bundle_status, bundle_err in fetched:
         name, code = item["name"], item["code"]
-        if datetime.now() > deadline:
-            failed.append("整体抓取超时，本轮提前结束")
-            if not quiet:
-                print("[超时] 整体抓取超时，本轮提前结束")
-            break
         try:
-            pe_df, pb_df, bundle_status, bundle_err = fetch_index_bundle(code)
             close_map[code] = pe_df
             errors = [bundle_err] if bundle_err else []
             rec = compute_index(
