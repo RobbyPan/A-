@@ -119,20 +119,47 @@ def fetch_gmbd(code: str, force: bool = False) -> pd.DataFrame:
     raise RuntimeError(str(last_err) if last_err else f"{code} 规模变动拉取失败")
 
 
-def fetch_nav_history(code: str, force: bool = False, pages: int = 40) -> pd.DataFrame:
-    """日频单位净值。"""
-    code = str(code).zfill(6)
-    path = _nav_path(code)
-    if path.exists() and not force:
-        try:
-            df = pd.read_csv(path, parse_dates=["date"])
-            if len(df) >= 60:
-                return df.sort_values("date").reset_index(drop=True)
-        except Exception:
-            pass
+# 统一刷新只补最近几页（约一个多月），与本地长历史合并；无缓存时仍拉满 pages
+NAV_REFRESH_PAGES = 2
 
+
+def _read_nav_cache(code: str) -> pd.DataFrame | None:
+    path = _nav_path(code)
+    if not path.exists():
+        return None
+    try:
+        df = pd.read_csv(path, parse_dates=["date"])
+        if len(df) >= 60 and "nav" in df.columns:
+            return df.sort_values("date").reset_index(drop=True)
+    except Exception:
+        return None
+    return None
+
+
+def _merge_nav(cached: pd.DataFrame, fresh: pd.DataFrame) -> pd.DataFrame:
+    """新页覆盖同日，保留缓存里更早的历史。"""
+    df = pd.concat([cached, fresh], ignore_index=True)
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df["nav"] = pd.to_numeric(df["nav"], errors="coerce")
+    return (
+        df.dropna(subset=["date", "nav"])
+        .sort_values("date")
+        .drop_duplicates("date", keep="last")
+        .reset_index(drop=True)
+    )
+
+
+def _write_nav_cache(df: pd.DataFrame, code: str) -> None:
+    path = _nav_path(code)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    df.to_csv(tmp, index=False, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _download_nav_pages(code: str, pages: int) -> tuple[pd.DataFrame, str]:
     rows: list[dict] = []
-    last_err: Exception | None = None
+    last_err = ""
     for page in range(1, pages + 1):
         try:
             resp = requests.get(
@@ -156,28 +183,47 @@ def fetch_nav_history(code: str, force: bool = False, pages: int = 40) -> pd.Dat
                 break
             time.sleep(0.12)
         except Exception as exc:  # noqa: BLE001
-            last_err = exc
+            last_err = str(exc)
             time.sleep(0.35)
             if page == 1:
                 continue
             break
-
-    if len(rows) < 20:
-        if path.exists():
-            return pd.read_csv(path, parse_dates=["date"])
-        raise RuntimeError(str(last_err) if last_err else f"{code} 净值拉取失败")
-
     df = pd.DataFrame(rows)
-    df["date"] = pd.to_datetime(df["date"], errors="coerce")
-    df = df.dropna(subset=["date", "nav"]).sort_values("date").drop_duplicates("date").reset_index(drop=True)
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    df.to_csv(tmp, index=False, encoding="utf-8")
-    os.replace(tmp, path)
+    if len(df):
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        df = df.dropna(subset=["date", "nav"]).sort_values("date").drop_duplicates("date").reset_index(drop=True)
+    return df, last_err
+
+
+def fetch_nav_history(
+    code: str,
+    force: bool = False,
+    pages: int = 40,
+    head_pages: int = 0,
+) -> pd.DataFrame:
+    """日频单位净值。
+
+    head_pages>0 且本地已有长历史时，只拉最近若干页并合并，避免每次刷新打满全部页。
+    """
+    code = str(code).zfill(6)
+    cached = _read_nav_cache(code)
+    if cached is not None and not force and head_pages <= 0:
+        return cached
+
+    use_head = head_pages > 0 and cached is not None
+    fetch_n = head_pages if use_head else pages
+    fresh, last_err = _download_nav_pages(code, fetch_n)
+    if len(fresh) < 1 or (not use_head and len(fresh) < 20):
+        if cached is not None:
+            return cached
+        raise RuntimeError(last_err or f"{code} 净值拉取失败")
+
+    df = _merge_nav(cached, fresh) if use_head else fresh
+    _write_nav_cache(df, code)
     return df
 
 
-def build_series(code: str, force: bool = False) -> pd.DataFrame:
+def build_series(code: str, force: bool = False, head_pages: int = 0) -> pd.DataFrame:
     """
     日频拼表：
     - scale_yuan: 流通规模估算 = 份额(亿份前向填充)×1e8 × 单位净值
@@ -186,7 +232,7 @@ def build_series(code: str, force: bool = False) -> pd.DataFrame:
     """
     code = str(code).zfill(6)
     path = _series_path(code)
-    if path.exists() and not force:
+    if path.exists() and not force and head_pages <= 0:
         try:
             cached = pd.read_csv(path, parse_dates=["date"])
             if len(cached) >= 60:
@@ -194,8 +240,9 @@ def build_series(code: str, force: bool = False) -> pd.DataFrame:
         except Exception:
             pass
 
-    gmbd = fetch_gmbd(code, force=force)
-    nav = fetch_nav_history(code, force=force)
+    # 增量刷新仍更新季报份额（单次请求），净值只补最近几页
+    gmbd = fetch_gmbd(code, force=force or head_pages > 0)
+    nav = fetch_nav_history(code, force=force, head_pages=0 if force else head_pages)
     day = _read_day_kline_cache(code)
 
     share = gmbd[["date", "shares_yi"]].dropna().sort_values("date")
@@ -246,7 +293,7 @@ def build_series(code: str, force: bool = False) -> pd.DataFrame:
     return out
 
 
-def _payload_for_code(code: str, force: bool = False) -> dict:
+def _payload_for_code(code: str, force: bool = False, head_pages: int = 0) -> dict:
     item = _basket_item(code) or {
         "code": str(code).zfill(6),
         "name": str(code).zfill(6),
@@ -254,7 +301,7 @@ def _payload_for_code(code: str, force: bool = False) -> dict:
         "market": "sz" if str(code).startswith(("0", "1", "3")) else "sh",
         "core": False,
     }
-    series = build_series(item["code"], force=force)
+    series = build_series(item["code"], force=force, head_pages=head_pages)
     gmbd = fetch_gmbd(item["code"], force=False)
     dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in series["date"]]
 
@@ -302,9 +349,9 @@ def _payload_for_code(code: str, force: bool = False) -> dict:
     }
 
 
-def build_payload(code: str = DEFAULT_CODE, force: bool = False) -> dict:
+def build_payload(code: str = DEFAULT_CODE, force: bool = False, head_pages: int = 0) -> dict:
     code = str(code or DEFAULT_CODE).zfill(6)
-    one = _payload_for_code(code, force=force)
+    one = _payload_for_code(code, force=force, head_pages=head_pages)
     return {
         **one,
         "basket": [
@@ -333,20 +380,28 @@ def load_payload_cache() -> dict | None:
         return None
 
 
-def prefetch_etf_scales(force: bool = False, limit: int | None = None) -> dict:
-    """统一更新时预拉观察池规模曲线。"""
+def prefetch_etf_scales(
+    force: bool = False,
+    limit: int | None = None,
+    head_pages: int = 0,
+) -> dict:
+    """统一更新时预拉观察池规模曲线。head_pages>0 时只补最近净值页。"""
     ok = 0
     errors: list[str] = []
-    items = ETF_BASKET[:limit] if limit else ETF_BASKET
+    items = list(ETF_BASKET[:limit] if limit else ETF_BASKET)
+    if not any(it["code"] == DEFAULT_CODE for it in items):
+        extra = next((it for it in ETF_BASKET if it["code"] == DEFAULT_CODE), None)
+        if extra:
+            items.append(extra)
     last_payload = None
     for item in items:
         try:
             time.sleep(max(0.15, REQUEST_INTERVAL * 0.5))
-            last_payload = build_payload(item["code"], force=force)
+            last_payload = build_payload(item["code"], force=force, head_pages=head_pages)
             ok += 1
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{item['code']}:{exc}")
-    # 缓存默认标的页，便于首屏秒开
+    # 缓存默认标的页，便于首屏秒开（上面已增量写过序列，这里只读缓存）
     try:
         payload = build_payload(DEFAULT_CODE, force=False)
         save_payload_cache(payload)
@@ -354,19 +409,26 @@ def prefetch_etf_scales(force: bool = False, limit: int | None = None) -> dict:
         if last_payload:
             save_payload_cache(last_payload)
         errors.append(f"cache:{exc}")
-    return {"ok": ok, "total": len(items), "errors": errors[:8]}
+    return {"ok": ok, "total": len(items), "errors": errors[:8], "head_pages": head_pages}
 
 
 def refresh_full(quiet: bool = False) -> dict:
     """统一全量刷新入口：由 update.run_update / POST /api/refresh 调用。"""
-    # 规模曲线较重：统一更新默认预拉前 6 只 + 默认页缓存，其余点开再补
-    scale_note = prefetch_etf_scales(force=True, limit=6)
+    # 有本地净值时只补最近几页；无缓存的标的仍拉满，保证曲线完整
+    started = time.perf_counter()
+    scale_note = prefetch_etf_scales(force=False, limit=6, head_pages=NAV_REFRESH_PAGES)
+    elapsed = time.perf_counter() - started
     note = {
         "ok": True,
         "scale_ok": scale_note.get("ok"),
         "scale_total": scale_note.get("total"),
+        "head_pages": scale_note.get("head_pages"),
+        "seconds": round(elapsed, 2),
         "error": "；".join(scale_note.get("errors") or []),
     }
     if not quiet:
-        print(f"[全量] ETF规模 {scale_note.get('ok')}/{scale_note.get('total')}")
+        print(
+            f"[全量] ETF规模 {scale_note.get('ok')}/{scale_note.get('total')} "
+            f"增量{NAV_REFRESH_PAGES}页 {elapsed:.1f}s"
+        )
     return note

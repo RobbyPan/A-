@@ -23,7 +23,7 @@ SEED_PATH = ROOT / "seed" / "fed_seed.json"
 CME_SETTLE_URLS = (
     "https://www.cmegroup.com/CmeWS/mvc/Settlements/Futures/Settlements/305/FUT",
 )
-CME_TIMEOUT = 8  # 国内常超时；快速失败后改走金十备用源
+CME_TIMEOUT = 3  # 金十失败后的短熔断；国内优先金十，不再每次先等 CME
 CME_PRODUCT_ID = 305  # 30-Day Fed Funds (ZQ)
 
 # 金十「据CME美联储观察」快讯（国内可达）；按时间倒序尝试
@@ -1043,52 +1043,52 @@ def build_payload(force: bool = False) -> dict:
     }
     settlements_meta = {}
     try:
-        settlements = fetch_cme_settlements(force=force)
-        settlements_meta = {
-            "trade_date": settlements.get("trade_date"),
-            "fetched_at": settlements.get("fetched_at"),
-            "n_contracts": len(settlements.get("contracts") or []),
-            "source": settlements.get("source"),
-        }
-        fedwatch = compute_fedwatch(
-            settlements.get("contracts") or [],
-            current_upper=current_upper,
-            meetings=upcoming_meetings(4),
+        # 国内优先金十转载；成功则不再等待 CME
+        j10 = fetch_jin10_fedwatch(current_upper=current_upper, force=force)
+        fedwatch = j10.get("fedwatch") or fedwatch
+        prob_source = "jin10_cme_fedwatch"
+        as_of = j10.get("as_of") or ""
+        prob_note = (
+            f"{j10.get('source') or '金十转载 CME FedWatch'}"
+            + (f"；快讯时间 {as_of}" if as_of else "")
+            + "。国内优先该来源，避免等待 CME 官网。"
         )
-        prob_source = "cme_settlements"
-        prob_note = "由 CME 30 日联邦基金期货结算价按 FedWatch 方法近似计算，可能与 CME QuikStrike 官方值略有差异。"
-    except Exception as cme_exc:  # noqa: BLE001
-        # 国内常连不上 CME → 金十/同花顺转载
+        settlements_meta = {
+            "trade_date": as_of,
+            "fetched_at": j10.get("fetched_at"),
+            "source": j10.get("source"),
+            "flash_id": j10.get("flash_id"),
+            "url": j10.get("url"),
+        }
+    except Exception as j10_exc:  # noqa: BLE001
         try:
-            j10 = fetch_jin10_fedwatch(current_upper=current_upper, force=force)
-            fedwatch = j10.get("fedwatch") or fedwatch
-            prob_source = "jin10_cme_fedwatch"
-            as_of = j10.get("as_of") or ""
-            prob_note = (
-                f"{j10.get('source') or '金十转载 CME FedWatch'}"
-                + (f"；快讯时间 {as_of}" if as_of else "")
-                + "。CME 官网不可达时的国内备用源。"
-            )
+            settlements = fetch_cme_settlements(force=force)
             settlements_meta = {
-                "trade_date": as_of,
-                "fetched_at": j10.get("fetched_at"),
-                "source": j10.get("source"),
-                "flash_id": j10.get("flash_id"),
-                "url": j10.get("url"),
+                "trade_date": settlements.get("trade_date"),
+                "fetched_at": settlements.get("fetched_at"),
+                "n_contracts": len(settlements.get("contracts") or []),
+                "source": settlements.get("source"),
             }
-        except Exception as j10_exc:  # noqa: BLE001
-            errors.append(_friendly_prob_error(cme_exc))
+            fedwatch = compute_fedwatch(
+                settlements.get("contracts") or [],
+                current_upper=current_upper,
+                meetings=upcoming_meetings(4),
+            )
+            prob_source = "cme_settlements"
+            prob_note = "金十暂不可用，已改用 CME 联邦基金期货结算价按 FedWatch 方法近似计算。"
+        except Exception as cme_exc:  # noqa: BLE001
             errors.append(_friendly_prob_error(j10_exc))
+            errors.append(_friendly_prob_error(cme_exc))
             old = load_payload_cache() or _load_json(SEED_PATH) or {}
             old_fw = old.get("fedwatch") or {}
             if old_fw.get("meetings"):
                 fedwatch = old_fw
                 prob_source = old.get("prob_source") or "cache"
-                prob_note = "CME/金十均暂不可达，展示本地缓存概率。"
+                prob_note = "金十与 CME 均暂不可达，展示本地缓存概率。"
                 settlements_meta = old.get("settlements") or {}
             else:
                 prob_source = "unavailable"
-                prob_note = "暂无法获取议息概率（CME 超时且备用源无数据）。指标与日历仍可用。"
+                prob_note = "暂无法获取议息概率（金十失败且 CME 超时）。指标与日历仍可用。"
 
     next_row = (fedwatch.get("meetings") or [None])[0]
     hero = {
@@ -1136,7 +1136,7 @@ def build_payload(force: bool = False) -> dict:
         "prob_note": prob_note,
         "errors": errors + list(cross.get("errors") or []),
         "source_note": (
-            "概率优先 CME 期货结算价（FedWatch 近似），国内不可达时回退金十/同花顺对 CME FedWatch 的转载；"
+            "概率优先金十转载的 CME FedWatch；金十失败时再短超时尝试 CME 结算价；"
             "宏观来自 Trading Economics；美元/人民币来自东方财富或新浪；美债来自 Trading Economics。"
             "概率为市场定价，非美联储承诺。"
         ),

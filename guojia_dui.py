@@ -1356,34 +1356,32 @@ def save_payload_cache(payload: dict) -> None:
 
 
 def refresh_full(quiet: bool = False) -> dict:
-    """统一全量刷新入口：由 update.run_update / POST /api/refresh 调用。"""
-    payload = build_payload(force=True)
+    """统一全量刷新入口：由 update.run_update / POST /api/refresh 调用。
+
+    首页异常提醒依赖成交额历史与行情（build_payload）。
+    日K / 分时不在这里预拉，打开国家队页时走 /api/guojia-dui/kline。
+    成交额在本地已含今日且样本足够时跳过，缺了再补。
+    """
+    started = time.perf_counter()
+    payload = build_payload(force=False)
     save_payload_cache(payload)
-    kline_note = prefetch_day_klines(force=True)
-    intraday_note = prefetch_intraday_klines(force=True)
     summary = payload.get("summary") or {}
+    elapsed = time.perf_counter() - started
     note = {
         "ok": True,
         "status": summary.get("status") or "",
         "trade_date": payload.get("trade_date") or "",
         "bars": (payload.get("hist_span") or {}).get("bars"),
-        "kline_ok": kline_note.get("ok"),
-        "kline_total": kline_note.get("total"),
-        "intraday_ok": intraday_note.get("ok"),
-        "intraday_total": intraday_note.get("total"),
-        "error": "；".join(
-            (payload.get("hist_errors") or [])
-            + (kline_note.get("errors") or [])
-            + (intraday_note.get("errors") or [])
-        ),
+        "kline_deferred": True,
+        "seconds": round(elapsed, 2),
+        "error": "；".join(payload.get("hist_errors") or []),
     }
     if not quiet:
         print(
             f"[全量] 国家队 {payload.get('trade_date') or '—'} "
             f"{summary.get('status') or '—'} "
             f"样本 {(payload.get('hist_span') or {}).get('bars') or 0} 日 · "
-            f"日K {kline_note.get('ok')}/{kline_note.get('total')} · "
-            f"分时 {intraday_note.get('ok')}/{intraday_note.get('total')}"
+            f"K线按需加载 {elapsed:.1f}s"
         )
     return note
 

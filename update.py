@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -85,13 +86,24 @@ def run_update(quiet: bool = False, expected_date: str | None = None) -> dict:
             if not quiet:
                 print(f"[跳过] {name:<6s} {code:<11s} {exc}")
 
-    modules = _refresh_full_modules(quiet)
+    index_seconds = (datetime.now() - started).total_seconds()
+    print(f"[阶段] 指数估值 {index_seconds:.1f}s", flush=True)
+    modules, module_timings = _refresh_full_modules(quiet)
+    timings = {"indices": round(index_seconds, 2), **module_timings}
+    timings["total"] = round((datetime.now() - started).total_seconds(), 2)
+    print(f"[阶段] 合计 {timings['total']:.1f}s", flush=True)
 
     if not items:
         message = "全部指数都失败了，请检查网络或 data/raw 缓存。"
         if not quiet:
             print("\n" + message)
-        return {"ok": False, "error": message, "failed": failed, "modules": modules}
+        return {
+            "ok": False,
+            "error": message,
+            "failed": failed,
+            "modules": modules,
+            "timings": timings,
+        }
 
     as_of = max(it["date"] for it in items)
     lagging = sorted(it["name"] for it in items if it["date"] < as_of)
@@ -211,23 +223,29 @@ def run_update(quiet: bool = False, expected_date: str | None = None) -> dict:
         "ratio_pairs": len(ratio_report.get("pairs", [])),
         "ratio_errors": ratio_report.get("errors", []),
         "modules": modules,
+        "timings": timings,
         "items": rows,
     }
 
 
-def _refresh_full_modules(quiet: bool = False) -> dict:
+def _refresh_full_modules(quiet: bool = False) -> tuple[dict, dict]:
     """按 full_modules.FULL_MODULES 注册表统一刷新外围模块（漏登记 = 漏更新）。"""
     from full_modules import FULL_MODULES
 
     notes: dict = {}
+    timings: dict = {}
     for mod in FULL_MODULES:
         key, title, refresh = mod["key"], mod["title"], mod["refresh"]
+        t0 = time.perf_counter()
         try:
             notes[key] = refresh(quiet=quiet)
         except Exception as exc:  # noqa: BLE001
             notes[key] = {"ok": False, "error": str(exc)}
             if not quiet:
                 print(f"[全量] {title}失败：{exc}")
+        elapsed = time.perf_counter() - t0
+        timings[key] = round(elapsed, 2)
+        print(f"[阶段] {title} {elapsed:.1f}s", flush=True)
 
     try:
         from config import DATA_DIR
@@ -236,6 +254,7 @@ def _refresh_full_modules(quiet: bool = False) -> dict:
         full_dir.mkdir(parents=True, exist_ok=True)
         meta = {
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "timings": timings,
             "modules": notes,
         }
         tmp = full_dir / "meta.tmp"
@@ -244,7 +263,7 @@ def _refresh_full_modules(quiet: bool = False) -> dict:
     except Exception as exc:  # noqa: BLE001
         if not quiet:
             print(f"[全量] 缓存清单写入失败：{exc}")
-    return notes
+    return notes, timings
 
 
 if __name__ == "__main__":
