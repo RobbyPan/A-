@@ -951,11 +951,10 @@ def _avg_amount(history: pd.DataFrame, code: str, exclude_date: str | None) -> f
 
 
 def _status_text(anomaly_counts: dict, basket_ratio: float | None, share_flow: float | None) -> str:
+    """状态只反映成交放量。份额估算另见 share_flow，不盖过成交结论。"""
+    _ = share_flow
     alerts = anomaly_counts.get("异常放量", 0)
     watches = anomaly_counts.get("放量观察", 0)
-    if share_flow is not None and abs(share_flow) >= 5e9:
-        direction = "疑似净申购" if share_flow > 0 else "疑似净赎回"
-        return f"{direction}（份额估算）"
     if alerts >= 3 or (basket_ratio is not None and basket_ratio >= ANOMALY_ALERT):
         return "篮子异常放量"
     if alerts >= 1 or watches >= 3 or (basket_ratio is not None and basket_ratio >= ANOMALY_WATCH):

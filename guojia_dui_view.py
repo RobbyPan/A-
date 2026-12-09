@@ -16,17 +16,13 @@ from guojia_dui import (
     PCT_WATCH,
     load_payload_cache,
 )
-from render import CSS as MAIN_CSS
-from render import esc, fmt
+from render import esc, fmt, get_main_css
+from topnav import TOPNAV_JS, topnav_html
 
 
 PAGE_CSS = """
 .gjd-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:18px}
-.gjd-head h1{margin:8px 0 8px;font-size:30px;line-height:1.2}
-.gjd-actions{display:flex;gap:8px;flex-wrap:wrap}
-.gjd-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
-.gjd-kpis .stat{padding:12px 14px}
-.alert-banner-gjd{position:sticky;top:0;z-index:20;margin:0 0 14px;padding:14px 16px;border-radius:12px;border:1px solid;box-shadow:0 8px 24px rgba(15,23,42,.06)}
+.alert-banner-gjd{margin:0 0 14px;padding:14px 16px;border-radius:12px;border:1px solid;box-shadow:var(--shadow-sm)}
 .alert-banner-gjd.alert{background:#fef2f2;border-color:#fca5a5;color:#991b1b}
 .alert-banner-gjd.watch{background:#fffbeb;border-color:#fcd34d;color:#92400e}
 .alert-banner-gjd.ok{background:#ecfdf5;border-color:#6ee7b7;color:#065f46}
@@ -39,16 +35,14 @@ button.alert-chip{font:inherit}
 .alert-chip.alert{color:#b91c1c;background:#fef2f2;border-color:#fecaca}
 .alert-chip.watch{color:#b45309;background:#fffbeb;border-color:#fde68a}
 .alert-chip.ok{color:#047857;background:#ecfdf5;border-color:#a7f3d0;cursor:default}
-.kline-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
-.etf-chip,.period-btn{display:inline-flex;align-items:center;height:30px;padding:0 10px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:12px;font-weight:700;cursor:pointer}
-.etf-chip.active,.period-btn.active{background:#111827;color:#fff;border-color:#111827}
+.kline-tools{margin:0 0 10px}
 .etf-chip .dot{width:7px;height:7px;border-radius:50%;margin-right:6px;background:#cbd5e1}
 .etf-chip.alert .dot{background:#e05252}
 .etf-chip.watch .dot{background:#d9a21b}
 #etfKlineChart{width:100%;height:460px}
-.gjd-table tr.row-alert{box-shadow:inset 4px 0 0 #e05252}
-.gjd-table tr.row-watch{box-shadow:inset 4px 0 0 #d9a21b}
-.gjd-table tr.selected{outline:2px solid #2563eb;outline-offset:-2px}
+.gjd-table tr.row-alert{box-shadow:inset 4px 0 0 #e05252;background:#fff1f2}
+.gjd-table tr.row-watch{box-shadow:inset 4px 0 0 #d9a21b;background:#fffbeb}
+.gjd-table tr.selected{outline:2px solid #1d4ed8;outline-offset:-2px}
 .gjd-table tbody tr{cursor:pointer}
 .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
 .tag.core{background:#eef2ff;color:#3730a3}
@@ -63,30 +57,20 @@ button.alert-chip{font:inherit}
 .gjd-table th:nth-child(2),.gjd-table td:nth-child(2),
 .gjd-table th:nth-child(3),.gjd-table td:nth-child(3),
 .gjd-table th:nth-child(4),.gjd-table td:nth-child(4){text-align:left}
-.gjd-table tr.row-alert{background:#fff1f2}
-.gjd-table tr.row-watch{background:#fffbeb}
 .gjd-table tr.row-core td:first-child{box-shadow:inset 3px 0 0 #6366f1}
-@media (max-width:720px){
-  #etfKlineChart{height:360px}
-}
-.chart-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:8px 8px 4px;box-shadow:0 1px 2px rgba(16,24,40,.03);margin-bottom:14px}
-.chart-hint{font-size:11px;color:#9ca3af;padding:4px 8px 0}
 #aggChart,#indexChart{width:100%;height:360px}
 .index-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px}
-.index-card{border:1px solid #eef0f3;border-radius:12px;padding:12px 14px;background:#fff}
-.index-card .lab{font-size:12px;color:#6b7280;font-weight:700}
+.index-card{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:rgba(255,255,255,.97);box-shadow:var(--shadow-sm)}
+.index-card .lab{font-size:12px;color:var(--muted);font-weight:700}
 .index-card .val{font-size:22px;font-weight:800;margin-top:4px}
-.index-card .sub{font-size:11px;color:#9ca3af;margin-top:4px}
+.index-card .sub{font-size:11px;color:#94a3b8;margin-top:4px}
 .month-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:0 0 12px}
 .month-day-table{min-width:520px}
 .month-day-table th,.month-day-table td{text-align:right;font-size:12.5px}
 .month-day-table th:first-child,.month-day-table td:first-child,
 .month-day-table th:nth-child(2),.month-day-table td:nth-child(2){text-align:left}
-.rule-box{font-size:12.5px;line-height:1.8;color:#4b5563}
-.rule-box code{background:#f3f4f6;padding:1px 6px;border-radius:5px;font-size:12px}
-.muted-note{font-size:12px;color:#9ca3af;margin-top:6px}
+.muted-note{font-size:12px;color:#94a3b8;margin-top:6px}
 @media (max-width:720px){
-  .gjd-head{flex-direction:column}
   #aggChart,#indexChart{height:300px}
   #etfKlineChart{height:360px}
 }
@@ -113,7 +97,7 @@ PAGE_JS = r"""
       el.innerHTML = '<div class="empty" style="padding:40px;text-align:center">暂无全量缓存。请回首页刷新数据，统一更新后这里直接展示。</div>';
       return;
     }
-    if(!aggChart) aggChart = echarts.init(el);
+    if(!aggChart) aggChart = (window.AShareChart ? AShareChart.init(el) : echarts.init(el, 'ashare'));
     var amounts = series.amount_yi || [];
     var avgs = series.avg20_yi || [];
     var anomalies = series.anomaly || [];
@@ -258,7 +242,7 @@ PAGE_JS = r"""
       el.innerHTML = '<div class="empty" style="padding:40px;text-align:center">暂无分指数成交数据</div>';
       return;
     }
-    if(!indexChart) indexChart = echarts.init(el);
+    if(!indexChart) indexChart = (window.AShareChart ? AShareChart.init(el) : echarts.init(el, 'ashare'));
     indexChart.setOption({
       animation: false,
       tooltip: {trigger: 'axis'},
@@ -581,7 +565,7 @@ PAGE_JS = r"""
       if(hint) hint.textContent = '图表库未加载';
       return;
     }
-    if(!klineChart) klineChart = echarts.init(el);
+    if(!klineChart) klineChart = (window.AShareChart ? AShareChart.init(el) : echarts.init(el, 'ashare'));
     klineChart.setOption(buildKlineOption(data), true);
     var title = document.getElementById('klineTitle');
     if(title){
@@ -643,13 +627,6 @@ PAGE_JS = r"""
     renderAggregate(payload.aggregate);
     renderIndex(payload.by_index);
   }
-
-  var btn = document.getElementById('btnGjdRefresh');
-  if(btn) btn.addEventListener('click', function(){
-    btn.disabled = true;
-    setText('sourceStatus', '正在统一更新全量数据…');
-    fetch('/api/refresh', {method: 'POST'}).finally(function(){ location.reload(); });
-  });
 
   document.querySelectorAll('.etf-chip').forEach(function(btn){
     btn.addEventListener('click', function(){ selectEtf(btn.getAttribute('data-code')); });
@@ -876,25 +853,19 @@ def render_guojia_dui_page(code: str = "") -> str:
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>国家队观察 · 宽基 ETF</title>
-<style>{MAIN_CSS}{PAGE_CSS}{TIPS_CSS}</style>
+<style>{get_main_css()}{PAGE_CSS}{TIPS_CSS}</style>
 <script src="/static/echarts.min.js"></script>
+<script src="/static/chart-theme.js"></script>
 </head>
 <body>
+{topnav_html("guojia-dui")}
 <div class="wrap">
-  <header class="gjd-head">
+  <header class="gjd-head page-head">
     <div>
       <div class="kicker">代理监测 · 非实锤持仓</div>
       <h1>国家队观察 · 宽基 ETF</h1>
       <p class="sub">盯汇金常交易的宽基 ETF 成交额与异常放量；盘后可用份额变化估算净申购/赎回量级。
       放量只代表交易活跃，不直接等于国家队买入或卖出。</p>
-    </div>
-    <div class="gjd-actions">
-      <button class="btn primary" id="btnGjdRefresh" type="button">刷新数据</button>
-<a class="btn" href="/">返回首页</a>
-<a class="btn" href="/fed">美联储</a>
-<a class="btn" href="/etf-scale">ETF规模</a>
-<a class="btn" href="/avg-price">平均股价</a>
-<a class="btn" href="/ratios">比值监测</a>
     </div>
   </header>
 
@@ -1067,6 +1038,7 @@ def render_guojia_dui_page(code: str = "") -> str:
 {tips_modal_html()}
 <script>window.__GJD_BOOT__ = {boot};</script>
 <script>{TIPS_JS}</script>
+<script>{TOPNAV_JS}</script>
 <script>{PAGE_JS}</script>
 </body>
 </html>

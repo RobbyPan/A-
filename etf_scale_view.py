@@ -7,29 +7,17 @@ import json
 
 from etf_scale import DEFAULT_CODE, build_payload, load_payload_cache
 from glossary import TIPS_CSS, TIPS_JS, tips_modal_html
-from render import CSS as MAIN_CSS
-from render import esc, fmt
+from render import esc, fmt, get_main_css
+from topnav import TOPNAV_JS, topnav_html
 
 
 PAGE_CSS = """
 .scale-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:18px}
-.scale-head h1{margin:8px 0 8px;font-size:30px;line-height:1.2}
-.scale-actions{display:flex;gap:8px;flex-wrap:wrap}
-.scale-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
-.scale-kpis .stat{padding:12px 14px}
-.chip-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
-.etf-chip{display:inline-flex;align-items:center;height:30px;padding:0 10px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:12px;font-weight:700;cursor:pointer}
-.etf-chip.active{background:#111827;color:#fff;border-color:#111827}
-.chart-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:8px 8px 4px;box-shadow:0 1px 2px rgba(16,24,40,.03);margin-bottom:14px}
-.chart-hint{font-size:11px;color:#9ca3af;padding:4px 8px 0}
 #scaleChart{width:100%;height:460px}
-.rule-box{font-size:12.5px;line-height:1.8;color:#4b5563}
 .scale-table{min-width:720px}
 .scale-table th,.scale-table td{text-align:right;font-size:12.5px}
 .scale-table th:first-child,.scale-table td:first-child{text-align:left}
-.error-box{margin:0 0 12px;padding:12px 14px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:13px;line-height:1.7}
 @media (max-width:720px){
-  .scale-head{flex-direction:column}
   #scaleChart{height:360px}
 }
 """
@@ -105,7 +93,7 @@ PAGE_JS = r"""
       if(hint) hint.textContent = '暂无规模序列';
       return;
     }
-    if(!chart) chart = echarts.init(el);
+    if(!chart) chart = (window.AShareChart ? AShareChart.init(el) : echarts.init(el, 'ashare'));
     var start = dates.length > 220 ? Math.round((1 - 220 / dates.length) * 100) : 0;
     var hasMkt = (data.mkt_yuan || []).some(function(v){ return v != null; });
     chart.setOption({
@@ -224,13 +212,6 @@ PAGE_JS = r"""
   document.querySelectorAll('.etf-chip').forEach(function(btn){
     btn.addEventListener('click', function(){ loadCode(btn.getAttribute('data-code')); });
   });
-  var btn = document.getElementById('btnScaleRefresh');
-  if(btn) btn.addEventListener('click', function(){
-    btn.disabled = true;
-    setText('chartHint', '正在统一更新…');
-    fetch('/api/refresh', {method:'POST'}).finally(function(){ location.reload(); });
-  });
-
   apply(boot);
   window.addEventListener('resize', function(){ if(chart) chart.resize(); });
 })();
@@ -292,23 +273,19 @@ def render_etf_scale_page(code: str = "") -> str:
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>ETF流通规模</title>
-<style>{MAIN_CSS}{PAGE_CSS}{TIPS_CSS}</style>
+<style>{get_main_css()}{PAGE_CSS}{TIPS_CSS}</style>
 <script src="/static/echarts.min.js"></script>
+<script src="/static/chart-theme.js"></script>
 </head>
 <body>
+{topnav_html("etf-scale")}
 <div class="wrap">
-  <header class="scale-head">
+  <header class="scale-head page-head">
     <div>
       <div class="kicker">ETF 规模观察 · 估算</div>
       <h1 id="pageTitle">{esc(payload.get("name") or "")} · 流通规模</h1>
       <p class="sub" id="pageSub">{esc(payload.get("code") or "")}</p>
       <p class="sub">复刻「流通规模 + 累计净申购」双序列：橙色面积为规模估算，蓝色折线为累计净申购估算；下方为基金规模变动披露表。</p>
-    </div>
-    <div class="scale-actions">
-      <button class="btn primary" id="btnScaleRefresh" type="button">刷新数据</button>
-      <a class="btn" href="/">返回首页</a>
-      <a class="btn" href="/fed">美联储</a>
-      <a class="btn" href="/guojia-dui">国家队</a>
     </div>
   </header>
 
@@ -381,6 +358,7 @@ def render_etf_scale_page(code: str = "") -> str:
 {tips_modal_html()}
 <script>window.__SCALE_BOOT__ = {boot};</script>
 <script>{TIPS_JS}</script>
+<script>{TOPNAV_JS}</script>
 <script>{PAGE_JS}</script>
 </body>
 </html>

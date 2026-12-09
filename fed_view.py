@@ -7,45 +7,35 @@ import json
 
 from fed import build_payload, ensure_seed, load_payload_cache
 from glossary import TIPS_CSS, TIPS_JS, tip, tips_modal_html
-from render import CSS as MAIN_CSS
-from render import esc, fmt
+from render import esc, fmt, get_main_css
+from topnav import TOPNAV_JS, topnav_html
 
 
 PAGE_CSS = """
 .fed-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:18px}
-.fed-head h1{margin:8px 0 8px;font-size:30px;line-height:1.2}
-.fed-actions{display:flex;gap:8px;flex-wrap:wrap}
-.fed-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
-.fed-kpis .stat{padding:12px 14px}
 .hero-scenario{font-size:28px;font-weight:800;letter-spacing:.02em}
 .lean-tag{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--line)}
 .lean-hawk{color:#9a3412;background:#fff7ed;border-color:#fed7aa}
 .lean-dove{color:#075985;background:#e0f2fe;border-color:#bae6fd}
 .lean-flat{color:#4b5563;background:#f3f4f6;border-color:#e5e7eb}
-.chart-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:8px 8px 4px;box-shadow:0 1px 2px rgba(16,24,40,.03);margin-bottom:14px}
-.chart-hint{font-size:11px;color:#9ca3af;padding:4px 8px 8px}
 #probChart,#pathChart{width:100%;height:320px}
 .ind-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
-.ind-card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
-.ind-card .name{font-size:13px;font-weight:700;color:#111827;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.ind-card{background:rgba(255,255,255,.97);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow-sm)}
+.ind-card .name{font-size:13px;font-weight:700;color:var(--ink);display:flex;justify-content:space-between;gap:8px;align-items:center}
 .ind-card .val{font-size:22px;font-weight:800;margin:6px 0 2px}
-.ind-card .sub{font-size:11px;color:#6b7280;line-height:1.5}
+.ind-card .sub{font-size:11px;color:var(--muted);line-height:1.5}
 .cal-table{min-width:640px}
 .cal-table th,.cal-table td{font-size:12.5px}
 .cal-table .next-row{background:#eff6ff}
-.cal-table .past-row{color:#9ca3af}
-.badge{display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:4px;border:1px solid var(--line)}
+.cal-table .past-row{color:#94a3b8}
 .badge-sep{background:#fef3c7;border-color:#fcd34d;color:#92400e}
 .badge-press{background:#eef2ff;border-color:#c7d2fe;color:#3730a3}
 .badge-next{background:#dbeafe;border-color:#93c5fd;color:#1d4ed8}
-.rule-box{font-size:12.5px;line-height:1.8;color:#4b5563}
-.error-box{margin:0 0 12px;padding:12px 14px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:13px;line-height:1.7}
 .cross-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
 .path-table{min-width:560px}
 .path-table th,.path-table td{text-align:right;font-size:12.5px}
 .path-table th:first-child,.path-table td:first-child{text-align:left}
 @media (max-width:720px){
-  .fed-head{flex-direction:column}
   #probChart,#pathChart{height:280px}
 }
 """
@@ -78,7 +68,7 @@ PAGE_JS = r"""
   function drawProb(hero){
     var el = document.getElementById('probChart');
     if(!el || typeof echarts === 'undefined') return;
-    if(!probChart) probChart = echarts.init(el);
+    if(!probChart) probChart = (window.AShareChart ? AShareChart.init(el) : echarts.init(el, 'ashare'));
     var actions = (hero && hero.actions) || [];
     if(!actions.length){
       probChart.clear();
@@ -117,7 +107,7 @@ PAGE_JS = r"""
   function drawPath(meetings){
     var el = document.getElementById('pathChart');
     if(!el || typeof echarts === 'undefined') return;
-    if(!pathChart) pathChart = echarts.init(el);
+    if(!pathChart) pathChart = (window.AShareChart ? AShareChart.init(el) : echarts.init(el, 'ashare'));
     meetings = meetings || [];
     if(!meetings.length){
       pathChart.clear();
@@ -157,15 +147,6 @@ PAGE_JS = r"""
     drawPath((payload.fedwatch || {}).meetings || []);
   }
 
-  var btn = document.getElementById('btnFedRefresh');
-  if(btn){
-    btn.addEventListener('click', function(){
-      btn.disabled = true;
-      var hint = document.getElementById('probHint');
-      if(hint) hint.textContent = '正在统一更新全量数据（含美联储）…';
-      fetch('/api/refresh', {method:'POST'}).finally(function(){ location.reload(); });
-    });
-  }
   window.addEventListener('resize', function(){
     if(probChart) probChart.resize();
     if(pathChart) pathChart.resize();
@@ -351,22 +332,18 @@ def render_fed_page() -> str:
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>美联储观察 · 加息降息概率</title>
-<style>{MAIN_CSS}{PAGE_CSS}{TIPS_CSS}</style>
+<style>{get_main_css()}{PAGE_CSS}{TIPS_CSS}</style>
 <script src="/static/echarts.min.js"></script>
+<script src="/static/chart-theme.js"></script>
 </head>
 <body>
+{topnav_html("fed")}
 <div class="wrap">
-  <header class="fed-head">
+  <header class="fed-head page-head">
     <div>
       <div class="kicker">外围模块 · {tip("fedwatch", "FedWatch")}</div>
       <h1>美联储观察</h1>
       <p class="sub">主看下一场议息的加息 / 维持 / 降息概率（市场隐含），并用{tip("core_pce")}、就业等双支柱指标解释「为什么是这个定价」；附全年{tip("fomc", "FOMC")}日历与美元/美债同步。</p>
-    </div>
-    <div class="fed-actions">
-      <button class="btn primary" id="btnFedRefresh" type="button">统一刷新</button>
-      <a class="btn" href="/">返回首页</a>
-      <a class="btn" href="/etf-scale">ETF规模</a>
-      <a class="btn" href="/ratios">比值监测</a>
     </div>
   </header>
 
@@ -484,6 +461,7 @@ def render_fed_page() -> str:
 {tips_modal_html()}
 <script>window.__FED_BOOT__ = {boot};</script>
 <script>{TIPS_JS}</script>
+<script>{TOPNAV_JS}</script>
 <script>{PAGE_JS}</script>
 </body>
 </html>

@@ -10,8 +10,8 @@ from datetime import date, timedelta
 import store
 from config import DEFAULT_MA, HISTORY_YEARS, INDICES, MA_PERIODS, TEMP_HIGH, TEMP_LOW
 from glossary import TIPS_CSS, TIPS_JS, tip, tips_modal_html
-from render import CSS as MAIN_CSS
-from render import esc, fmt, stage_color
+from render import esc, fmt, get_main_css, stage_color
+from topnav import TOPNAV_JS, topnav_html
 
 
 def _parse_day(value: str | None, fallback: date) -> date:
@@ -73,7 +73,7 @@ CHART_JS = r"""
   var high = payload.temp_high || 70;
   var n = payload.dates.length;
   var start = n > 500 ? Math.round((1 - 500 / n) * 100) : 0;
-  var chart = echarts.init(el);
+  var chart = (window.AShareChart ? AShareChart.init(el) : echarts.init(el, 'ashare'));
   chart.setOption({
     animation: false,
     legend: {
@@ -245,19 +245,20 @@ def render_history_page(code: str, start: str | None = None, end: str | None = N
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>历史数据 · {esc(name)}</title>
-<style>{MAIN_CSS}{HISTORY_CSS}{TIPS_CSS}</style>
+<style>{get_main_css()}{HISTORY_CSS}{TIPS_CSS}</style>
 <script src="/static/echarts.min.js"></script>
+<script src="/static/chart-theme.js"></script>
 </head>
 <body>
+{topnav_html("history")}
 <div class="wrap">
-  <header class="history-head">
+  <header class="history-head page-head">
     <div>
       <div class="kicker">历史数据</div>
       <h1>{esc(name)} · {tip("temp", "温度")}轨迹</h1>
       <p class="sub">最多保留最近 {HISTORY_YEARS} 年快照；可按时间范围查看和清理。{tip("stage")}默认按 MA{DEFAULT_MA}。点指标旁 ? 可查看解释。</p>
     </div>
     <div class="history-actions">
-      <a class="btn" href="/">返回首页</a>
       <a class="btn" href="/api/history.csv?code={esc(code)}&start={start_val}&end={end_val}">导出 CSV</a>
     </div>
   </header>
@@ -358,6 +359,7 @@ def render_history_page(code: str, start: str | None = None, end: str | None = N
 </script>
 <script>{CHART_JS}</script>
 <script>{TIPS_JS}</script>
+<script>{TOPNAV_JS}</script>
 </body>
 </html>
 """
@@ -365,24 +367,15 @@ def render_history_page(code: str, start: str | None = None, end: str | None = N
 
 HISTORY_CSS = """
 .history-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:20px}
-.history-head h1{margin:8px 0 8px;font-size:30px;line-height:1.2}
-.history-actions{display:flex;gap:8px;flex-wrap:wrap}
-.history-form{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:12.5px;color:#374151}
-.history-form label{display:inline-flex;align-items:center;gap:6px;font-weight:700}
-.history-form input[type=date]{min-width:132px}
-.btn.danger{background:#e05252;border-color:#e05252;color:#fff}
-.btn.danger:hover{background:#c94444}
-.history-chart-wrap{border:1px solid #eef0f3;border-radius:12px;background:#fff;overflow:hidden}
+.history-chart-wrap{border:1px solid var(--line);border-radius:var(--radius-md);background:rgba(255,255,255,.97);overflow:hidden;box-shadow:var(--shadow-sm)}
 .history-chart{width:100%;height:420px}
 .history-table{min-width:900px}
 .history-table th,.history-table td{text-align:right}
 .history-table th:first-child,.history-table td:first-child{text-align:left}
 .history-table th:nth-child(2),.history-table td:nth-child(2){text-align:right}
-.empty{padding:26px;text-align:center;color:#9ca3af;font-size:13px}
 .clean-panel{border-color:#f3d6d6}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
 @media (max-width:720px){
-  .history-head{flex-direction:column}
   .history-chart{height:340px}
 }
 """

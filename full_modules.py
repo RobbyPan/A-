@@ -46,12 +46,19 @@ def _refresh_fed(quiet: bool = False) -> dict:
     return refresh_full(quiet=quiet)
 
 
+def _refresh_us_themes(quiet: bool = False) -> dict:
+    from us_themes import refresh_full
+
+    return refresh_full(quiet=quiet)
+
+
 # 新增外围模块：在此追加一项，并实现对应 refresh_full。
 FULL_MODULES: list[FullModule] = [
     {"key": "avg_price", "title": "平均股价", "refresh": _refresh_avg_price},
     {"key": "guojia", "title": "国家队", "refresh": _refresh_guojia},
     {"key": "etf_scale", "title": "ETF规模", "refresh": _refresh_etf_scale},
     {"key": "fed", "title": "美联储", "refresh": _refresh_fed},
+    {"key": "us_themes", "title": "美股主题", "refresh": _refresh_us_themes},
 ]
 
 
@@ -62,4 +69,5 @@ REQUIRED_FULL_KEYS: tuple[str, ...] = (
     "guojia",
     "etf_scale",
     "fed",
+    "us_themes",
 )

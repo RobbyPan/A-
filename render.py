@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""生成自包含的 HTML 报告（无外部 JS/CSS 依赖）。"""
+"""生成 HTML 报告：样式以 static/app.css 为单一事实来源；写入 output 时内联嵌入。"""
 
 from __future__ import annotations
 
 import html
 import math
 import statistics
+from pathlib import Path
 
 from compute import stage_of
 from config import (
@@ -22,6 +23,23 @@ from config import (
     ZONE_COLORS,
 )
 from glossary import TIPS_CSS, TIPS_JS, tip, tips_modal_html
+from ratio_view import RATIO_CHART_JS, RATIO_CSS, render_home_ratio_section
+from topnav import TOPNAV_JS, topnav_html
+
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_APP_CSS_PATH = _STATIC_DIR / "app.css"
+
+
+def get_main_css() -> str:
+    """读取公共样式；失败时返回空串，避免渲染整体崩溃。"""
+    try:
+        return _APP_CSS_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+# 兼容旧 import：`from render import CSS`
+CSS = get_main_css()
 
 
 def esc(value) -> str:
@@ -403,8 +421,6 @@ def stat_card(label: str, value: str, sub: str, color: str = "#111827",
 
 
 MARKET_ALERT_TEMP = 20.0
-# 与国家队模块一致：份额估算变动达到 50 亿视为持仓异常波动
-HOLDING_FLOW_YI = 50.0
 
 
 def _load_guojia_cache() -> dict | None:
@@ -416,7 +432,10 @@ def _load_guojia_cache() -> dict | None:
 
 
 def _guojia_home_alerts(payload: dict | None) -> list[tuple[str, str, str]]:
-    """返回 [(href, title, sub), ...]。含异常放量与持仓波动。"""
+    """返回 [(href, title, sub), ...]。只跟国家队页横幅一致：异常放量 / 放量观察。
+
+    份额估算（市值/价格代理）波动大，不在首页单独报「持仓异常」。
+    """
     if not payload:
         return []
     summary = payload.get("summary") or {}
@@ -453,23 +472,6 @@ def _guojia_home_alerts(payload: dict | None) -> list[tuple[str, str, str]]:
             f"国家队观察：放量观察 {watch_count} 只",
             "成交额处于观察阈值，点击查看国家队板块。",
         ))
-
-    status = str(summary.get("status") or "")
-    share = summary.get("share_flow_yi")
-    try:
-        share_f = float(share) if share is not None else None
-    except (TypeError, ValueError):
-        share_f = None
-    holding = ("净申购" in status) or ("净赎回" in status)
-    if share_f is not None and abs(share_f) >= HOLDING_FLOW_YI:
-        holding = True
-    if holding:
-        parts = ["国家队持仓出现异常波动"]
-        if status:
-            parts.append(status)
-        if share_f is not None:
-            parts.append(f"份额估算变动 {share_f:.2f} 亿")
-        out.append((href, " · ".join(parts), "点击查看国家队持仓与成交明细。"))
     return out
 
 
@@ -555,9 +557,12 @@ def render(items: list[dict], as_of: str, generated_at: str, notice: str = "") -
 <meta name="data-date" content="{esc(as_of)}"/>
 <meta name="generated-at" content="{esc(generated_at)}"/>
 <title>A股宽基指数估值温度 · {esc(as_of)}</title>
-<style>{CSS}{TIPS_CSS}</style>
+<style>{get_main_css()}{RATIO_CSS}{TIPS_CSS}</style>
+<script src="/static/echarts.min.js"></script>
+<script src="/static/chart-theme.js"></script>
 </head>
 <body>
+{topnav_html("home", as_of=as_of)}
 <div class="wrap">
   <header class="hero">
     <div>
@@ -568,17 +573,6 @@ def render(items: list[dict], as_of: str, generated_at: str, notice: str = "") -
         <span>{tip("temp")} =（{tip("pe_pct")} + {tip("pb_pct")}）/ 2</span>
         <span>{tip("dev", "偏离")} = 收盘价 / {tip("ma", "均线")} − 1</span>
         <span>不足 10 年标注“上市以来”</span>
-      </div>
-      <div class="tools">
-        <button class="btn primary app-only" id="btnRefresh" type="button">刷新数据</button>
-        <a class="btn app-only" href="/history">历史数据</a>
-        <a class="btn app-only" href="/ratios">比值监测</a>
-        <a class="btn app-only" href="/avg-price">平均股价</a>
-        <a class="btn app-only" href="/guojia-dui">国家队</a>
-        <a class="btn app-only" href="/etf-scale">ETF规模</a>
-        <a class="btn app-only" href="/fed">美联储</a>
-        <a class="btn app-only" href="/api/onecard" target="_blank">生成一图流</a>
-        <span class="app-status" id="appStatus"></span>
       </div>
       <div class="ma-tools">
         <span class="ma-tools-label">{tip("ma", "均线显示")}</span>
@@ -597,6 +591,8 @@ def render(items: list[dict], as_of: str, generated_at: str, notice: str = "") -
   {notice_html}
 
   <section class="kpi-grid">{kpis}</section>
+
+  {render_home_ratio_section()}
 
   <section class="panel">
     <div class="panel-head">
@@ -662,159 +658,13 @@ def render(items: list[dict], as_of: str, generated_at: str, notice: str = "") -
 </div>
 {tips_modal_html()}
 <script>{JS}</script>
+<script>{TOPNAV_JS}</script>
 <script>{TIPS_JS}</script>
+<script>{RATIO_CHART_JS}</script>
 </body>
 </html>
 """
 
-
-CSS = """
-:root{
-  --bg:#f3f5f7; --card:#ffffff; --ink:#111827; --muted:#6b7280;
-  --line:#e5e7eb; --low:#0e9f6e; --mid:#d9a21b; --high:#e05252;
-  --blue:#2563eb; --up:#e05252; --down:#0e9f6e;
-}
-*{box-sizing:border-box}
-html{
-  scrollbar-width:thin;
-  scrollbar-color:#c5cbd3 transparent;
-}
-::-webkit-scrollbar{width:8px;height:8px}
-::-webkit-scrollbar-track{background:transparent}
-::-webkit-scrollbar-thumb{
-  background:#c5cbd3; border-radius:999px; border:2px solid transparent;
-  background-clip:padding-box;
-}
-::-webkit-scrollbar-thumb:hover{background:#9aa3af; background-clip:padding-box}
-::-webkit-scrollbar-corner{background:transparent}
-body{
-  margin:0; background:var(--bg); color:var(--ink);
-  font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
-  -webkit-font-smoothing:antialiased;
-}
-.wrap{max-width:1280px;margin:0 auto;padding:24px 22px 48px}
-.hero{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:16px}
-.kicker{font-size:12px;letter-spacing:.14em;color:var(--blue);font-weight:700;text-transform:uppercase}
-.hero h1{margin:6px 0 6px;font-size:32px;line-height:1.2;letter-spacing:-.02em}
-.sub{margin:0;color:var(--muted);font-size:14px;line-height:1.65;max-width:760px}
-.method{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
-.method > span{
-  display:inline-flex;align-items:center;gap:2px;flex-wrap:wrap;
-  min-height:28px;box-sizing:border-box;
-  font-size:12px;line-height:1.35;color:#374151;
-  background:#fff;border:1px solid var(--line);border-radius:999px;padding:4px 11px;
-}
-.method > span .term{gap:2px}
-.tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
-.btn{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 12px;border-radius:9px;border:1px solid var(--line);background:#fff;color:#111827;font-size:12.5px;font-weight:700;cursor:pointer;text-decoration:none}
-.btn:hover{border-color:#cbd5e1;background:#fafafa}
-.btn.primary{background:#111827;color:#fff;border-color:#111827}
-.btn.primary:hover{background:#1f2937}
-.btn:disabled{opacity:.5;cursor:not-allowed}
-.app-status{font-size:11.5px;color:var(--muted)}
-.ma-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:#374151}
-.ma-tools-label{font-weight:700;color:#111827}
-.ma-toggle-label{display:inline-flex;align-items:center;gap:4px;background:#fff;border:1px solid var(--line);border-radius:999px;padding:4px 9px;cursor:pointer;user-select:none}
-.ma-toggle-label input{accent-color:#2563eb}
-.ma-tools-hint{font-size:11px;color:#9ca3af}
-body.static-mode .app-only{opacity:.45;pointer-events:none}
-.asof{
-  flex:0 0 auto;align-self:flex-start;min-width:168px;max-width:220px;
-  text-align:left;background:#fff;border:1px solid var(--line);border-radius:14px;
-  padding:12px 14px;box-shadow:0 1px 2px rgba(16,24,40,.04);
-}
-.asof-label{font-size:12px;color:var(--muted);line-height:1.3}
-.asof-value{font-size:20px;font-weight:800;margin:6px 0 4px;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
-.asof-note{font-size:11px;color:var(--muted);line-height:1.35}
-.alert-stack{display:flex;flex-direction:column;gap:8px;margin:0 0 14px}
-.alert-banner{display:block;padding:14px 16px;border-radius:12px;font-size:15px;font-weight:800;line-height:1.55;text-decoration:none}
-.alert-banner span{display:block;margin-top:2px;font-size:12.5px;font-weight:650;line-height:1.5}
-.alert-banner.cold{background:#e8f7f1;border:1px solid #6ee7b7;color:#065f46}
-.alert-banner.cold span{color:#047857}
-.alert-banner.hot{background:#fdecec;border:1px solid #fca5a5;color:#991b1b}
-.alert-banner.hot span{color:#b91c1c}
-.kpi-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-bottom:14px}
-@media (max-width:1100px){
-  .kpi-grid{grid-template-columns:repeat(auto-fit,minmax(168px,1fr))}
-}
-.stat{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:0 1px 2px rgba(16,24,40,.03)}
-.stat-label{font-size:12px;color:var(--muted)}
-.stat-value{font-size:26px;font-weight:800;margin:5px 0 3px;font-variant-numeric:tabular-nums}
-.stat-sub{font-size:12px;color:var(--muted);line-height:1.5}
-.panel{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin:14px 0;box-shadow:0 1px 2px rgba(16,24,40,.03)}
-.panel-head{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;flex-wrap:wrap;margin-bottom:10px}
-.panel-head h2,.section-head h2{margin:0;font-size:18px}
-.panel-desc{margin:5px 0 0;color:var(--muted);font-size:12.5px}
-.legend{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;font-size:12px;color:#374151}
-.legend-item{display:inline-flex;align-items:center;gap:6px}
-.legend-item i{width:9px;height:9px;border-radius:50%;display:inline-block}
-.quad-tools{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin:4px 0 8px;font-size:12px;color:#374151}
-.quad-tools label{display:inline-flex;align-items:center;gap:6px;font-weight:700}
-.quad-tools select,.history-form select,.history-form input{border:1px solid var(--line);border-radius:8px;background:#fff;padding:6px 9px;font-size:12.5px;color:#111827}
-.section-head{display:flex;align-items:baseline;justify-content:space-between;margin:26px 0 12px}
-.muted{color:var(--muted)}
-.mono{font-family:Consolas,"SFMono-Regular",Menlo,monospace}
-.card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(315px,1fr));gap:14px}
-.idx-card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px 17px 13px;box-shadow:0 1px 2px rgba(16,24,40,.03);display:flex;flex-direction:column;gap:10px}
-.idx-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
-.idx-title{display:flex;flex-direction:column;gap:2px}
-.idx-name{font-size:16px;font-weight:800}
-.idx-code{font-size:11px;color:var(--muted);font-family:Consolas,monospace}
-.badge{font-size:11px;font-weight:700;padding:4px 8px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
-.temp-line{display:flex;align-items:baseline;gap:6px}
-.temp-num{font-size:34px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
-.temp-unit{font-size:14px;color:var(--muted)}
-.temp-chg{margin-left:auto;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
-.up{color:var(--up)}
-.down{color:var(--down)}
-.flat{color:var(--muted)}
-.warn-tag{margin-left:6px;color:#b45309;background:#fff7ed;border:1px solid #fed7aa;border-radius:999px;padding:1px 6px;font-size:10px;font-weight:700}
-.diverge-tip{font-size:11px;color:#9a3412;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:6px 8px;line-height:1.4}
-.tbar{position:relative;display:flex;height:12px;border-radius:999px;overflow:visible;background:#eef0f3}
-.tseg{height:12px}
-.tseg:first-child{border-radius:999px 0 0 999px}
-.tseg:last-of-type{border-radius:0 999px 999px 0}
-.tmark{position:absolute;top:-4px;width:2px;height:20px;background:#111827;transform:translateX(-50%);border-radius:2px}
-.tmark:after{content:"";position:absolute;top:-5px;left:-4px;border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid #111827}
-.tbar-labels{display:flex;justify-content:space-between;font-size:10px;color:#9ca3af;margin-top:3px}
-.mini-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.mini-grid.two{grid-template-columns:repeat(2,1fr)}
-.mini{background:#fafbfc;border:1px solid #f0f1f3;border-radius:10px;padding:8px 9px}
-.mini-label{font-size:10.5px;color:var(--muted)}
-.mini-value{font-size:16px;font-weight:800;margin:2px 0;font-variant-numeric:tabular-nums}
-.mini-sub{font-size:10.5px;color:var(--muted)}
-.current-line{display:flex;align-items:baseline;gap:8px;font-size:11.5px;color:var(--muted)}
-.current-line b{font-size:13px;color:#111827;font-variant-numeric:tabular-nums}
-.current-line .muted{margin-left:auto;font-size:10.5px}
-.ma-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:7px}
-.ma-chip{background:#fafbfc;border:1px solid #f0f1f3;border-left:3px solid var(--mc);border-radius:9px;padding:6px 8px;display:grid;grid-template-columns:auto 1fr;align-items:baseline;gap:2px 6px}
-.ma-name{font-size:10.5px;color:var(--muted)}
-.ma-pct{font-size:12.5px;font-weight:800;text-align:right;font-variant-numeric:tabular-nums}
-.ma-val{grid-column:1 / -1;font-size:10px;color:#9ca3af;font-variant-numeric:tabular-nums}
-.spark{margin-top:1px;border-top:1px dashed #eef0f3;padding-top:6px}
-.idx-foot{display:flex;justify-content:space-between;font-size:10.5px;color:#9ca3af;border-top:1px solid #f3f4f6;padding-top:8px}
-.cache-tag{margin-left:6px;color:#b45309;background:#fff7ed;border:1px solid #fed7aa;border-radius:999px;padding:1px 5px}
-.table-wrap{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:1180px}
-th,td{padding:9px 10px;border-bottom:1px solid #f1f2f4;text-align:right;white-space:nowrap}
-th:first-child,td:first-child,th:nth-child(2),td:nth-child(2),th:nth-child(9),td:nth-child(9),th:nth-child(10),td:nth-child(10),th:nth-child(11),td:nth-child(11){text-align:left}
-th{font-size:11px;color:var(--muted);font-weight:700;background:#fafbfc;cursor:pointer;user-select:none;position:sticky;top:0}
-th:hover{color:var(--ink)}
-tbody tr:hover{background:#fafcff}
-.dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px}
-.ma-cell{min-width:260px;white-space:normal}
-.tma{display:inline-flex;align-items:center;gap:3px;font-size:10.5px;color:var(--muted);background:#fafbfc;border:1px solid #f0f1f3;border-left:3px solid var(--mc);border-radius:6px;padding:2px 5px;margin:1px 3px 1px 0}
-.tma b{font-size:11px;font-variant-numeric:tabular-nums}
-footer{margin-top:26px;color:var(--muted);font-size:11.5px;line-height:1.8;border-top:1px solid var(--line);padding-top:16px}
-footer p{margin:4px 0}
-@media (max-width:720px){
-  .wrap{padding:18px 14px 36px}
-  .hero{flex-direction:column;gap:12px}
-  .asof{width:100%;max-width:none;min-width:0}
-  .hero h1{font-size:26px}
-  .card-grid{grid-template-columns:1fr}
-}
-"""
 
 JS = """
 (function(){
@@ -955,6 +805,7 @@ JS = """
     });
   }
   if(btn){
+    btn.setAttribute('data-bound', '1');
     btn.addEventListener('click', function(){
       btn.disabled = true;
       setStatus('正在刷新数据…');

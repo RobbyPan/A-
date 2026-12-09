@@ -190,9 +190,10 @@ def history():
 
 @app.route("/ratios")
 def ratios():
-    from ratio_view import render_ratio_page
+    """旧比值页已并入首页「创业板/中证红利」模块。"""
+    from flask import redirect
 
-    return render_ratio_page()
+    return redirect("/#ratio", code=302)
 
 
 @app.route("/avg-price")
@@ -249,6 +250,31 @@ def fed():
     from fed_view import render_fed_page
 
     return render_fed_page()
+
+
+@app.route("/us-themes")
+def us_themes():
+    from us_themes_view import render_us_themes_page
+
+    return render_us_themes_page()
+
+
+@app.route("/api/us-themes")
+def api_us_themes():
+    """默认读统一缓存；refresh=1 时单独重拉（一般请用 POST /api/refresh）。"""
+    from us_themes import build_payload, load_payload_cache
+
+    force = request.args.get("refresh") in ("1", "true", "yes")
+    try:
+        if force:
+            data = build_payload(force=True)
+        else:
+            data = load_payload_cache()
+            if not data:
+                data = build_payload(force=False)
+        return jsonify({"ok": True, "data": data})
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)}), 500
 
 
 @app.route("/api/fed")

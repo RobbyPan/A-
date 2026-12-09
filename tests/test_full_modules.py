@@ -29,8 +29,9 @@ class FullModulesRegistryTests(unittest.TestCase):
         import etf_scale
         import fed
         import guojia_dui
+        import us_themes
 
-        for mod in (avg_price, guojia_dui, etf_scale, fed):
+        for mod in (avg_price, guojia_dui, etf_scale, fed, us_themes):
             self.assertTrue(callable(getattr(mod, "refresh_full", None)), msg=mod.__name__)
 
 

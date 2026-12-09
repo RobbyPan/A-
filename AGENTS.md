@@ -32,7 +32,7 @@
 
 - PE/PB 十年分位合成「估值温度」
 - 均线偏离、阶段判定、历史快照 SQLite
-- 比值监测、一图流、平均股价、ETF 规模、国家队、美联储观察等页面
+- 首页嵌入创业板/中证红利比值、一图流、平均股价、ETF 规模、国家队、美联储观察、美股主题等
 - 数据来自韭圈儿 funddb 公开接口；默认监听 `127.0.0.1:8765`
 
 ## 必须安装的系统依赖
@@ -84,7 +84,7 @@ npm run dist
 3. 页面默认读缓存；刷新按钮走 `POST /api/refresh`
 4. 跑 `python -m unittest tests.test_full_modules` 确认注册表未漏
 
-现有范例：`avg_price.refresh_full` / `guojia_dui.refresh_full` / `etf_scale.refresh_full` / `fed.refresh_full`。
+现有范例：`avg_price.refresh_full` / `guojia_dui.refresh_full` / `etf_scale.refresh_full` / `fed.refresh_full` / `us_themes.refresh_full`。
 
 ## 不要做的事
 

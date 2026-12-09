@@ -214,13 +214,13 @@ def tips_modal_html() -> str:
 TIPS_CSS = """
 .term{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
 .tip-btn{
-  width:14px;height:14px;padding:0;margin:0;border-radius:50%;
-  border:1px solid #cbd5e1;background:#f8fafc;color:#64748b;
-  font-size:10px;font-weight:800;line-height:1;cursor:pointer;
+  width:13px;height:13px;padding:0;margin:0 0 0 2px;border-radius:50%;
+  border:1px solid #dbe3ee;background:transparent;color:#94a3b8;
+  font-size:9px;font-weight:800;line-height:1;cursor:pointer;
   display:inline-flex;align-items:center;justify-content:center;
-  flex:0 0 auto;position:relative;top:0;
+  flex:0 0 auto;position:relative;top:-1px;opacity:.72;
 }
-.tip-btn:hover,.tip-btn:focus-visible{border-color:#2563eb;color:#1d4ed8;background:#eff6ff;outline:none}
+.tip-btn:hover,.tip-btn:focus-visible{border-color:#93c5fd;color:#1d4ed8;background:#eff6ff;outline:none;opacity:1}
 .tip-modal{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:18px}
 .tip-modal[hidden]{display:none !important}
 .tip-backdrop{position:absolute;inset:0;background:rgba(15,23,42,.42)}

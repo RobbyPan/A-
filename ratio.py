@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
-"""宽基指数相对强弱（比值）监测与历史回测。"""
+"""创业板 / 中证红利相对强弱（比值）监测与历史回测。"""
 
 from __future__ import annotations
 
 import json
 import math
 from datetime import datetime
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -14,6 +13,7 @@ import pandas as pd
 from config import OUT_DIR
 from data_fetch import fetch_series
 
+# 首页唯一保留的比值配对
 PAIRS = [
     {
         "key": "cyb_dividend",
@@ -23,47 +23,7 @@ PAIRS = [
         "low": 0.36,
         "high": 0.70,
         "theme": "成长 vs 红利",
-        "note": "截图阈值；十年区间约 0.30–0.86，属于尾部信号。",
-    },
-    {
-        "key": "hs300_zz1000",
-        "name": "沪深300 / 中证1000",
-        "a": {"name": "沪深300", "code": "000300.SH"},
-        "b": {"name": "中证1000", "code": "000852.SH"},
-        "theme": "大盘 vs 小盘",
-        "note": "最经典的大小盘相对强弱配对。",
-    },
-    {
-        "key": "zz500_hs300",
-        "name": "中证500 / 沪深300",
-        "a": {"name": "中证500", "code": "000905.SH"},
-        "b": {"name": "沪深300", "code": "000300.SH"},
-        "theme": "中盘 vs 大盘",
-        "note": "中盘相对大盘的估值与风格轮动。",
-    },
-    {
-        "key": "dividend_hs300",
-        "name": "中证红利 / 沪深300",
-        "a": {"name": "中证红利", "code": "000922.CSI"},
-        "b": {"name": "沪深300", "code": "000300.SH"},
-        "theme": "红利 vs 宽基",
-        "note": "红利风格相对宽基的强弱，适合观察防御/进攻切换。",
-    },
-    {
-        "key": "cyb_hs300",
-        "name": "创业板 / 沪深300",
-        "a": {"name": "创业板指", "code": "399006.SZ"},
-        "b": {"name": "沪深300", "code": "000300.SH"},
-        "theme": "成长 vs 大盘",
-        "note": "成长风格相对大盘的长期强弱。",
-    },
-    {
-        "key": "kc50_sz50",
-        "name": "科创50 / 上证50",
-        "a": {"name": "科创50", "code": "000688.SH"},
-        "b": {"name": "上证50", "code": "000016.SH"},
-        "theme": "硬科技 vs 大盘价值",
-        "note": "科创50 历史不足十年，阈值稳定性偏弱。",
+        "note": "固定阈值 0.36 / 0.70；十年区间约 0.30–0.86，属于尾部信号。",
     },
 ]
 
@@ -217,7 +177,6 @@ def compute_pair(pair: dict, close_map: dict | None = None) -> dict:
     stats = {h: _forward_stats(df, fixed_low, fixed_high, h) for h in HORIZONS}
     rolling = {h: _rolling_stats(df, h) for h in HORIZONS}
 
-    # 全历史序列供前端拖拽/缩放；默认视图仍由前端截近两年
     series = [
         {"date": d.strftime("%Y-%m-%d"), "ratio": round(float(v), 4)}
         for d, v in zip(df["date"], ratio)

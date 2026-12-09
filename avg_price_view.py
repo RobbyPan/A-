@@ -7,8 +7,8 @@ import json
 
 from avg_price import CODE, NAME, PERIOD_LABELS, PERIODS, build_payload
 from glossary import TIPS_CSS, TIPS_JS, tip, tips_modal_html
-from render import CSS as MAIN_CSS
-from render import esc, fmt
+from render import esc, fmt, get_main_css
+from topnav import TOPNAV_JS, topnav_html
 
 
 TREND_STYLE = {
@@ -21,21 +21,9 @@ TREND_STYLE = {
 
 PAGE_CSS = """
 .avg-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:18px}
-.avg-head h1{margin:8px 0 8px;font-size:30px;line-height:1.2}
-.avg-actions{display:flex;gap:8px;flex-wrap:wrap}
-.period-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
-.period-bar .btn.active{background:#111827;color:#fff;border-color:#111827}
-.avg-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
-.avg-kpis .stat{padding:12px 14px}
-.chart-box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:8px 8px 4px;box-shadow:0 1px 2px rgba(16,24,40,.03)}
-.chart-hint{font-size:11px;color:#9ca3af;padding:4px 8px 0}
 #avgChart{width:100%;height:520px}
 .trend-badge{display:inline-flex;align-items:center;border-radius:999px;padding:4px 10px;font-size:12px;font-weight:800;border:1px solid transparent}
-.error-box{margin:0 0 12px;padding:12px 14px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:13px;line-height:1.7}
-.rule-box{font-size:12.5px;line-height:1.8;color:#4b5563}
-.rule-box code{background:#f3f4f6;padding:1px 6px;border-radius:5px;font-size:12px}
 @media (max-width:720px){
-  .avg-head{flex-direction:column}
   #avgChart{height:420px}
 }
 """
@@ -211,7 +199,7 @@ PAGE_JS = r"""
     }
     var el = document.getElementById('avgChart');
     if(!el) return;
-    if(!chart) chart = echarts.init(el);
+    if(!chart) chart = (window.AShareChart ? AShareChart.init(el) : echarts.init(el, 'ashare'));
     chart.setOption(withTooltip(buildOption(state), state), true);
   }
 
@@ -237,14 +225,6 @@ PAGE_JS = r"""
       load(btn.getAttribute('data-period'), false);
     });
   });
-  var refreshBtn = document.getElementById('btnAvgRefresh');
-  if(refreshBtn){
-    refreshBtn.addEventListener('click', function(){
-      refreshBtn.disabled = true;
-      if(hint) hint.textContent = '正在统一更新全量数据…';
-      fetch('/api/refresh', {method: 'POST'}).finally(function(){ location.reload(); });
-    });
-  }
   window.addEventListener('resize', function(){ if(chart) chart.resize(); });
   draw(state);
 })();
@@ -299,23 +279,19 @@ def render_avg_price_page(period: str = "day") -> str:
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>{esc(NAME)} · {esc(CODE)}</title>
-<style>{MAIN_CSS}{PAGE_CSS}{TIPS_CSS}</style>
+<style>{get_main_css()}{PAGE_CSS}{TIPS_CSS}</style>
 <script src="/static/echarts.min.js"></script>
+<script src="/static/chart-theme.js"></script>
 </head>
 <body>
+{topnav_html("avg-price")}
 <div class="wrap">
-  <header class="avg-head">
+  <header class="avg-head page-head">
     <div>
       <div class="kicker">趋势参考 · 东方财富 {esc(CODE)}</div>
       <h1>{esc(NAME)}</h1>
       <p class="sub">用全市场平均股价观察牛熊冷热：价格相对中长期均线的位置，往往比单一宽基点位更“接地气”。
       支持日 / 周 / 月 / 季 / 年 K 切换与{tip("ma")}叠加；趋势标签为规则分箱，仅供研究。</p>
-    </div>
-    <div class="avg-actions">
-      <button class="btn primary" id="btnAvgRefresh" type="button">刷新数据</button>
-      <a class="btn" href="/">返回首页</a>
-      <a class="btn" href="/fed">美联储</a>
-      <a class="btn" href="/ratios">比值监测</a>
     </div>
   </header>
 
@@ -380,6 +356,7 @@ def render_avg_price_page(period: str = "day") -> str:
 {tips_modal_html()}
 <script>window.__AVG_BOOT__ = {boot};</script>
 <script>{TIPS_JS}</script>
+<script>{TOPNAV_JS}</script>
 <script>{PAGE_JS}</script>
 </body>
 </html>
