@@ -341,7 +341,7 @@ def render_fed_page() -> str:
 <div class="wrap">
   <header class="fed-head page-head">
     <div>
-      <div class="kicker">外围模块 · {tip("fedwatch", "FedWatch")}</div>
+      <div class="kicker">{tip("fedwatch", "FedWatch")}</div>
       <h1>美联储观察</h1>
       <p class="sub">主看下一场议息的加息 / 维持 / 降息概率（市场隐含），并用{tip("core_pce")}、就业等双支柱指标解释「为什么是这个定价」；附全年{tip("fomc", "FOMC")}日历与美元/美债同步。</p>
     </div>

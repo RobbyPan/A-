@@ -242,12 +242,36 @@ def quadrant_svg(items: list[dict]) -> str:
     return "".join(p)
 
 
+def _spark_downsample(n: int, limit: int) -> list[int]:
+    """把 n 个点的序列降采样到约 limit 个索引，保留首尾。
+
+    sparkline 的视口只有 260px 宽，原来内联 400 个点 → 每像素 1.5 个点，
+    视觉上完全重叠，纯属浪费字节（22 个指数共 561KB，占首页 66%）。
+    降到 130 点（≈2px/点）视觉无差别，体积省约 80%。
+    """
+    if n <= limit or limit < 2:
+        return list(range(n))
+    step = (n - 1) / (limit - 1)
+    idx = {0, n - 1}
+    for i in range(limit):
+        idx.add(int(round(i * step)))
+    return sorted(idx)
+
+
+SPARK_MAX_POINTS = 130
+
+
 def spark_svg(spark: list[list]) -> str:
     if not spark or len(spark) < 10:
         return ""
     closes = [row[1] for row in spark if row[1] is not None]
     if len(closes) < 10:
         return ""
+
+    # 降采样：只保留约 SPARK_MAX_POINTS 个点（视口 260px 足够）
+    keep = _spark_downsample(len(spark), SPARK_MAX_POINTS)
+    spark = [spark[i] for i in keep]
+    n_spark = len(spark)
 
     series = []
     for idx in range(len(MA_PERIODS)):
@@ -259,20 +283,32 @@ def spark_svg(spark: list[list]) -> str:
     w, h, pad = 260.0, 64.0, 4.0
 
     def sx(i: int) -> float:
-        return pad + i / (len(spark) - 1) * (w - 2 * pad)
+        return pad + i / (n_spark - 1) * (w - 2 * pad) if n_spark > 1 else pad
 
     def sy(v: float) -> float:
         return h - pad - (v - lo) / (hi - lo) * (h - 2 * pad)
 
+    # 整数坐标：260px 宽的图上，整数像素精度已够，比 .1f 省近 40% 字节
     close_pts = " ".join(
-        f"{sx(i):.1f},{sy(row[1]):.1f}"
+        f"{sx(i):.0f},{sy(row[1]):.0f}"
         for i, row in enumerate(spark) if row[1] is not None
     )
-    area = (
-        f"M {sx(0):.1f},{h-pad:.1f} L {close_pts} "
-        f"L {sx(len(spark)-1):.1f},{h-pad:.1f} Z"
-    )
     last_i = max(i for i, row in enumerate(spark) if row[1] is not None)
+
+    # 面积填充：从底部基线围合（与原 path 视觉一致）。
+    # 填充层用半密度点 —— 阴影边缘的细节肉眼不可见，可再省约 0.6KB/图。
+    if n_spark > 60:
+        area_idx = set(_spark_downsample(n_spark, max(2, n_spark // 2)))
+        area_pts = " ".join(
+            f"{sx(i):.0f},{sy(row[1]):.0f}"
+            for i, row in enumerate(spark) if row[1] is not None and i in area_idx
+        )
+    else:
+        area_pts = close_pts
+    area = (
+        f"M {sx(0):.0f},{h-pad:.0f} L {area_pts} "
+        f"L {sx(n_spark-1):.0f},{h-pad:.0f} Z"
+    )
 
     parts = [
         f'<svg viewBox="0 0 {w:.0f} {h:.0f}" width="100%" height="64" preserveAspectRatio="none">',
@@ -281,7 +317,7 @@ def spark_svg(spark: list[list]) -> str:
     ]
     for idx, period in enumerate(MA_PERIODS):
         pts = " ".join(
-            f"{sx(i):.1f},{sy(v):.1f}"
+            f"{sx(i):.0f},{sy(v):.0f}"
             for i, v in enumerate(series[idx]) if v is not None
         )
         if pts:
@@ -290,7 +326,7 @@ def spark_svg(spark: list[list]) -> str:
                 f'stroke="{MA_COLORS[period]}" stroke-width="1.3" stroke-dasharray="4 3"/>'
             )
     parts.append(
-        f'<circle cx="{sx(last_i):.1f}" cy="{sy(spark[last_i][1]):.1f}" r="2.6" fill="#2563eb"/>'
+        f'<circle cx="{sx(last_i):.0f}" cy="{sy(spark[last_i][1]):.0f}" r="2.6" fill="#2563eb"/>'
     )
     parts.append("</svg>")
     return "".join(parts)
@@ -445,6 +481,7 @@ def _guojia_home_alerts(payload: dict | None) -> list[tuple[str, str, str]]:
     alert_count = int(summary.get("alert_count") or 0)
     watch_count = int(summary.get("watch_count") or 0)
     basket_anomaly = str(summary.get("basket_anomaly") or "")
+    basket_pct = summary.get("basket_percentile")
     jump_code = ""
     for it in alerts:
         if it.get("anomaly") == "异常放量" and it.get("code"):
@@ -465,12 +502,14 @@ def _guojia_home_alerts(payload: dict | None) -> list[tuple[str, str, str]]:
         title = f"国家队观察：异常放量 {alert_count} 只"
         if names:
             title += f"（{names}{'…' if len(names) >= 48 else ''}）"
-        out.append((href, title, "点击跳转国家队板块查看 K 线与成交明细。"))
+        pct_txt = f"，篮子成交分位 {basket_pct:.0f}%" if isinstance(basket_pct, (int, float)) else ""
+        out.append((href, title, f"成交额处于近两年高位{pct_txt}。点击跳转国家队板块查看 K 线与成交明细。"))
     elif watch_count >= 3 or basket_anomaly == "放量观察":
+        pct_txt = f"（分位 {basket_pct:.0f}%）" if isinstance(basket_pct, (int, float)) else ""
         out.append((
             href,
             f"国家队观察：放量观察 {watch_count} 只",
-            "成交额处于观察阈值，点击查看国家队板块。",
+            f"成交额处于观察阈值{pct_txt}，点击查看国家队板块。",
         ))
     return out
 

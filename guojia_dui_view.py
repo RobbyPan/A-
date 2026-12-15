@@ -62,6 +62,9 @@ button.alert-chip{font:inherit}
 .index-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px}
 .index-card{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:rgba(255,255,255,.97);box-shadow:var(--shadow-sm)}
 .index-card .lab{font-size:12px;color:var(--muted);font-weight:700}
+.index-card .idx-chg{float:right;font-weight:800;font-size:12px}
+.index-card .idx-chg.up{color:#dc2626}
+.index-card .idx-chg.down{color:#059669}
 .index-card .val{font-size:22px;font-weight:800;margin-top:4px}
 .index-card .sub{font-size:11px;color:#94a3b8;margin-top:4px}
 .month-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:0 0 12px}
@@ -619,6 +622,7 @@ PAGE_JS = r"""
     setText('kpiStatus', s.status || '—');
     setText('kpiAmount', s.total_amount_yi == null ? '—' : (s.total_amount_yi + ' 亿'));
     setText('kpiRatio', s.basket_ratio == null ? '—' : (s.basket_ratio + '×'));
+    setText('kpiPct', s.basket_percentile == null ? '—' : (s.basket_percentile + '%'));
     setText('kpiMain', s.main_net_yi == null ? '—' : (s.main_net_yi + ' 亿'));
     setText('kpiShare', s.share_flow_yi == null ? '—' : (s.share_flow_yi + ' 亿'));
     setText('kpiAlerts', String((s.alert_count || 0) + ' / ' + (s.watch_count || 0)));
@@ -739,17 +743,28 @@ def render_guojia_dui_page(code: str = "") -> str:
 
     alert_count = int(summary.get("alert_count") or 0)
     watch_count = int(summary.get("watch_count") or 0)
+    basket_pct = summary.get("basket_percentile")
+    basket_anomaly = summary.get("basket_anomaly") or "未知"
+    resonance = summary.get("core_resonance") or {}
+    pct_alert = thr.get("pct_alert", PCT_ALERT)
+    pct_watch = thr.get("pct_watch", PCT_WATCH)
     banner_cls = "ok"
     banner_title = "当前篮子无异常放量"
-    banner_sub = "成交额相对近20日均额与近两年分位均未触发阈值。"
-    if alert_count > 0:
+    banner_sub = f"篮子近两年成交额分位 {fmt(basket_pct, 1, '%')}，低于观察线 {pct_watch}%。"
+    if alert_count > 0 or basket_anomaly == "异常放量":
         banner_cls = "alert"
-        banner_title = f"异常放量 {alert_count} 只 · 请重点关注"
-        banner_sub = f"量比 ≥ {thr.get('alert', ANOMALY_ALERT)}× 近{thr.get('lookback', LOOKBACK)}日均额（或近两年分位 ≥ {thr.get('pct_alert', PCT_ALERT)}%）。点击标的切换下方 K 线。"
-    elif watch_count > 0:
+        banner_title = f"异常放量 {alert_count} 只" + (f" · 篮子{basket_anomaly}" if basket_anomaly == "异常放量" else "")
+        banner_sub = (
+            f"口径：近两年成交额分位 ≥ {pct_alert}% 为异常，≥ {pct_watch}% 为观察"
+            f"（量比 ≥{thr.get('alert', ANOMALY_ALERT)}× 仅作辅助）。点击标的切换下方 K 线。"
+        )
+    elif watch_count > 0 or basket_anomaly == "放量观察":
         banner_cls = "watch"
-        banner_title = f"放量观察 {watch_count} 只"
-        banner_sub = f"量比 ≥ {thr.get('watch', ANOMALY_WATCH)}× 或近两年分位 ≥ {thr.get('pct_watch', PCT_WATCH)}%。点击标的切换下方 K 线。"
+        banner_title = f"放量观察 {watch_count} 只" + (f" · 篮子{basket_anomaly}" if basket_anomaly == "放量观察" else "")
+        banner_sub = (
+            f"近两年成交额分位 ≥ {pct_watch}% 为观察线；"
+            f"篮子分位 {fmt(basket_pct, 1, '%')}。点击标的切换下方 K 线。"
+        )
 
     chip_bits = []
     for it in alerts[:10]:
@@ -766,7 +781,14 @@ def render_guojia_dui_page(code: str = "") -> str:
         f'<div class="alert-banner-gjd {banner_cls}">'
         f'<div class="ab-title">{esc(banner_title)}</div>'
         f'<div class="ab-sub">{esc(banner_sub)}</div>'
-        f'<div class="ab-chips">{"".join(chip_bits)}</div></div>'
+        + (
+            f'<div class="ab-sub" style="margin-top:6px">核心四只沪深300 同步度：'
+            f'<b>{esc(resonance.get("label") or "—")}</b>'
+            f'（异常 {resonance.get("alerts", 0)} / 放量 {resonance.get("watches", 0)}，共 {resonance.get("total", 0)} 只）'
+            f'</div>'
+            if resonance else ""
+        )
+        + f'<div class="ab-chips">{"".join(chip_bits)}</div></div>'
     )
 
     etf_chips = "".join(
@@ -790,7 +812,9 @@ def render_guojia_dui_page(code: str = "") -> str:
 
     index_cards = "".join(
         f"""<div class="index-card">
-          <div class="lab">{esc(row.get("index") or "")}</div>
+          <div class="lab">{esc(row.get("index") or "")}
+            <span class="idx-chg {"up" if (row.get("change_pct") or 0) > 0 else ("down" if (row.get("change_pct") or 0) < 0 else "flat")}">{fmt(row.get("change_pct"), 2, "%")}</span>
+          </div>
           <div class="val">{_fmt_yi(row.get("amount_yi"))}<span style="font-size:13px;font-weight:600"> 亿</span></div>
           <div class="sub">主力净额 {_fmt_yi(row.get("main_net_yi"))}{" 亿" if row.get("main_net_yi") is not None else ""}
             · 异常 {row.get("alerts") or 0} 只</div>
@@ -825,13 +849,14 @@ def render_guojia_dui_page(code: str = "") -> str:
           <td class="{chg_cls}">{fmt(chg, 2, "%")}</td>
           <td><b>{_fmt_yi(it.get("amount_yi"))}</b></td>
           <td>{_fmt_yi(it.get("avg20_yi"))}</td>
-          <td><b>{fmt(it.get("ratio"), 2)}×</b></td>
-          <td class="{"up" if (it.get("main_net") or 0) > 0 else ("down" if (it.get("main_net") or 0) < 0 else "")}">{_fmt_yi(it.get("main_net_yi"))}</td>
+          <td><b>{fmt(it.get("percentile"), 1, "%")}</b></td>
+          <td>{fmt(it.get("ratio"), 2)}×</td>
+          <td class="{"up" if (it.get("main_net") or 0) > 0 else ("down" if (it.get("main_net") or 0) < 0 else "")}">{_fmt_yi(it.get("main_net_yi")) if it.get("main_net") is not None else "—"}</td>
           <td>{_fmt_yi(it.get("flow_est_yi"))}</td>
         </tr>
         """)
     table = "".join(body_rows) if body_rows else (
-        '<tr><td colspan="11" class="empty">暂无全量缓存，请回首页刷新数据。</td></tr>'
+        '<tr><td colspan="12" class="empty">暂无全量缓存，请回首页刷新数据。</td></tr>'
     )
 
     err_html = (
@@ -889,9 +914,14 @@ def render_guojia_dui_page(code: str = "") -> str:
       <div class="stat-sub">{esc(summary.get("basket_anomaly") or "—")} · 相对近{thr.get("lookback", LOOKBACK)}日均</div>
     </div>
     <div class="stat">
+      <div class="stat-label">成交额分位</div>
+      <div class="stat-value" id="kpiPct">{fmt(summary.get("basket_percentile"), 1, "%")}</div>
+      <div class="stat-sub">近两年滚动 · 主口径（≥{thr.get("pct_alert", PCT_ALERT)}% 异常）</div>
+    </div>
+    <div class="stat">
       <div class="stat-label">主力净额合计</div>
       <div class="stat-value" id="kpiMain">{(_fmt_yi(summary.get("main_net_yi")) + " 亿") if summary.get("main_net_yi") is not None else "—"}</div>
-      <div class="stat-sub">东财大单口径 · 辅助</div>
+      <div class="stat-sub">{"东财大单口径 · 辅助" if summary.get("main_net_available") else "当前行情源未提供（东财不可用）"}</div>
     </div>
     <div class="stat">
       <div class="stat-label">份额估算资金</div>
@@ -901,7 +931,7 @@ def render_guojia_dui_page(code: str = "") -> str:
     <div class="stat">
       <div class="stat-label">异常 / 观察</div>
       <div class="stat-value" id="kpiAlerts">{summary.get("alert_count") or 0} / {summary.get("watch_count") or 0}</div>
-      <div class="stat-sub" id="sourceStatus">{esc(str(payload.get("quote_status") or ""))}</div>
+      <div class="stat-sub" id="sourceStatus">行情 {esc(str(payload.get("quote_status") or "—"))}</div>
     </div>
   </section>
 
@@ -931,7 +961,8 @@ def render_guojia_dui_page(code: str = "") -> str:
       <div>
         <h2>整体宽基 ETF 成交量</h2>
         <p class="panel-desc">观察池合计日成交额 vs 近 {thr.get("lookback", LOOKBACK)} 日均额，并叠加<strong>上证指数</strong>（右轴）对比；点图例可筛选显示/隐藏。
-        柱色标红=异常放量，橙=放量观察。样本 {hist_span.get("bars") or 0} 日（{esc(hist_span.get("start") or "—")} ~ {esc(hist_span.get("end") or "—")}），默认近一年，滑块可拉满。</p>
+        柱色标红=异常放量（近两年分位≥{thr.get("pct_alert", PCT_ALERT)}%），橙=放量观察（≥{thr.get("pct_watch", PCT_WATCH)}%）。
+        样本 {hist_span.get("bars") or 0} 日（{esc(hist_span.get("start") or "—")} ~ {esc(hist_span.get("end") or "—")}），默认近一年，滑块可拉满。</p>
       </div>
     </div>
     <div class="chart-box">
@@ -993,7 +1024,7 @@ def render_guojia_dui_page(code: str = "") -> str:
     <div class="panel-head">
       <div>
         <h2>观察池明细</h2>
-        <p class="panel-desc">核心四只沪深300置顶；量比=今日成交额/近{thr.get("lookback", LOOKBACK)}日均额。红色行=异常放量，黄色行=放量观察。</p>
+        <p class="panel-desc">核心四只沪深300置顶；<b>成交分位</b>=该日篮子成交额在近两年中的位置（主口径）；量比=今日成交额/近{thr.get("lookback", LOOKBACK)}日均额（辅助）。红色行=异常放量，黄色行=放量观察。</p>
       </div>
     </div>
     <div class="table-wrap">
@@ -1001,7 +1032,7 @@ def render_guojia_dui_page(code: str = "") -> str:
         <thead>
           <tr>
             <th>代码</th><th>名称</th><th>指数</th><th>放量</th>
-            <th>现价</th><th>涨跌</th><th>成交额(亿)</th><th>20日均(亿)</th><th>量比</th>
+            <th>现价</th><th>涨跌</th><th>成交额(亿)</th><th>20日均(亿)</th><th>成交分位</th><th>量比</th>
             <th>主力净额(亿)</th><th>份额估算(亿)</th>
           </tr>
         </thead>
@@ -1015,22 +1046,26 @@ def render_guojia_dui_page(code: str = "") -> str:
     <div class="panel-head"><h2>怎么读 · 异常判断头脑风暴</h2></div>
     <div class="rule-box">
       <p><b>标的：</b>民间常用「国家队」观察池——尤以 <code>510300/510310/510330/159919</code> 四只沪深300为核心，并覆盖 50/180/500/1000/科创/创业板等宽基 ETF。</p>
-      <p><b>当前落地口径（双条件取严）：</b></p>
-      <p>1）短窗量比：成交额 ÷ 近 {thr.get("lookback", LOOKBACK)} 日均额；≥{thr.get("alert", ANOMALY_ALERT)}× 异常，≥{thr.get("watch", ANOMALY_WATCH)}× 观察。<br/>
-      2）长窗分位：相对「当日之前」近两年滚动成交额分位；≥{thr.get("pct_alert", PCT_ALERT)}% 异常，≥{thr.get("pct_watch", PCT_WATCH)}% 观察。<br/>
-      两口径取更严重一级。均线抬升后量比会回落，但分位仍可能偏高——因此近月「几乎天天异常/观察」往往是真实状态（持续高成交市），不是误报。</p>
-      <p><b>还可以怎么判（后续可加）：</b></p>
-      <p>· <b>结构共振</b>：核心四只沪深300是否同步放量，比单只创业板/科创尖峰更像「指数级」资金。<br/>
-      · <b>下跌放量</b>：指数大跌日放量更像护盘讨论；大涨日放量更像追逐/减持套利。<br/>
-      · <b>尾盘脉冲</b>：14:30 后成交占比抬升，常被民间当作维稳时间窗（需分时数据）。<br/>
-      · <b>份额确认</b>：放量次日若总份额大增，才更接近「真净申购」；仅放量可能是换手。<br/>
+      <p><b>当前落地口径（分位为主，量比为辅）：</b></p>
+      <p>1）<b>长窗分位（主口径）</b>：相对「当日之前」近两年滚动成交额分位；≥{thr.get("pct_alert", PCT_ALERT)}% 异常，≥{thr.get("pct_watch", PCT_WATCH)}% 观察。与东财/同花顺「成交额」口径一致。<br/>
+      2）短窗量比（辅助）：成交额 ÷ 近 {thr.get("lookback", LOOKBACK)} 日均额；≥{thr.get("alert", ANOMALY_ALERT)}× 标记「异常」、≥{thr.get("watch", ANOMALY_WATCH)}× 标记「观察」仅用于解释；分位未到阈值时不单凭量比报异常。<br/>
+      为什么以分位为主：放量持续一两个月后，20 日均额本身被抬高，量比会回落到 1 附近，而成交额仍处历史高位。
+      旧版用「量比或分位取更严重」时，还会出现「分位 96%、量比 1.3 却显示正常」的自相矛盾。</p>
+      <p><b>已落地：</b></p>
+      <p>· <b>结构共振</b>：横幅显示核心四只沪深300 的同步度，比单只创业板/科创尖峰更像「指数级」资金。<br/>
+      · <b>下跌放量 / 上涨放量</b>：分指数卡片带当日涨跌，可区分大跌日放量（护盘讨论）与大涨日放量（追逐/套利）。<br/>
+      · <b>份额确认</b>：腾讯/东财基金规模 ÷ 现价 得日份额，Δ份额×现价 估算资金量级（仍在 L3 代理层）。<br/>
       · <b>连续天数</b>：近月异常日数、连续放量 streak 用来描述「持续异常市」的强度，而不是当成误标。</p>
+      <p><b>还可以怎么判（后续可加）：</b></p>
+      <p>· <b>尾盘脉冲</b>：14:30 后成交占比抬升，常被民间当作维稳时间窗（分时数据已在本地，可算）。<br/>
+      · <b>放量次日份额确认</b>：放量次日若总份额继续增加，才更接近「真净申购」；仅放量可能是换手。</p>
       <p><b>方向与金额：</b>二级市场放量 ≠ 净买入。更接近「买/卖了多少钱」的是盘后 <code>Δ份额 × 收盘价</code>；本页份额列为代理，不能实锤买方是汇金。</p>
       <p><b>持仓数据三层口径（本轮未接年报爬取）：</b></p>
       <p>L1 实名：基金<strong>年报</strong>「期末上市基金前十名持有人」——一年一次，可点名汇金/诚通，次年约 3 月底披露（后续）。<br/>
       L2 半实名：基金<strong>季报</strong>「单一投资者≥20%」申赎——有份额无姓名。<br/>
       L3 代理：交易所/基金公司 <strong>ETF 总份额日变动 × 收盘价</strong>——日频，但不能区分谁在买；本页份额估算接近这一层。</p>
-      <p><b>后续可加：</b>日频净申购累计曲线、年报实名持仓矩阵、下跌放量 vs 上涨放量、核心四只共振、尾盘脉冲、放量次日份额确认。</p>
+      <p><b>数据源：</b>行情 东财 → 腾讯 → 新浪（逐级降级，页脚显示实际来源）；成交额历史 东财日K（官方成交额）→ 新浪（量×价近似）；分时 东财 → 腾讯。
+      东财 push2 在本机常整体断连，这时全站会走腾讯，主力净额显示为 0（那是「无数据」，不是 0 元）。</p>
       <p><b>注意：</b>本页为研究用代理指标，不构成投资建议。</p>
     </div>
   </section>

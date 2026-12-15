@@ -7,13 +7,14 @@ import json
 import math
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 import requests
 
 from config import DATA_DIR, REQUEST_INTERVAL, REQUEST_RETRIES, REQUEST_TIMEOUT, USER_AGENT
+from trading_calendar import is_trading_day
 
 CACHE_DIR = DATA_DIR / "raw" / "guojia_dui"
 KLINE_DIR = CACHE_DIR / "kline"
@@ -39,6 +40,7 @@ TRENDS_URLS = (
     "https://91.push2his.eastmoney.com/api/qt/stock/trends2/get",
 )
 TENCENT_MINUTE_URL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
+TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q="
 # 分时为默认；去掉易失败的 1/5/15/60 分钟切换，日/周/月仍可用
 KLINE_PERIODS = ("intraday", "day", "week", "month")
 KLINE_PERIOD_LABELS = {
@@ -66,9 +68,18 @@ LOOKBACK = 20
 HIST_FETCH = 2500
 MIN_HISTORY_BARS = 500  # 约两年交易日，不足则自动补拉
 MONTH_BARS = 22  # 近一个月交易日近似
-PCT_WATCH = 90.0  # 近两年滚动分位 ≥90% → 放量观察（辅助）
-PCT_ALERT = 95.0  # 近两年滚动分位 ≥95% → 异常放量（辅助）
+# 主口径：近两年滚动成交额分位（0~100）。东方财富/同花顺的「成交额」就是这一口径，
+# 所以默认排序与告警都应跟着分位；量比只作辅助，避免放量数月后量比被均线抬平而「看起来正常」。
+PCT_WATCH = 90.0  # 近两年滚动分位 ≥90% → 放量观察
+PCT_ALERT = 95.0  # 近两年滚动分位 ≥95% → 异常放量
 PCT_WINDOW = 500  # 约两年交易日，避免全历史成交抬升把近年都打成「高分位」
+# 只用「分位」定级：分位未到阈值时，量比再高也不算异常（2026-12 起由双条件取严改为分位优先）
+AUDIT_MODE_PERCENTILE = True
+# 成交额缓存可接受的「缓存落后最新交易日」天数（覆盖节假日/数据源延迟），超出则强制重拉
+AMOUNT_STALE_DAYS = 3
+# 篮子合计成交额低于近 20 日中位数的这个比例，视为该日样本不完整，不参与分位/量比与「最近交易日」判定
+INCOMPLETE_DAY_RATIO = 0.20
+INCOMPLETE_DAY_FLOOR = 5e9  # 至少 50 亿，避免把开盘几分钟当成完整日
 
 # 对齐常见「国家队观察」自选；core=汇金最重仓的沪深300四只
 ETF_BASKET: list[dict] = [
@@ -89,6 +100,18 @@ ETF_BASKET: list[dict] = [
 ]
 
 _INDEX_ORDER = ["沪深300", "中证500", "中证1000", "科创50", "创业板", "上证50", "上证180"]
+
+# 指数行情（新浪）：用于在分指数卡片上标涨跌，区分「下跌放量（护盘讨论）」与「上涨放量」
+# code -> (市场前缀, 指数名)，指数名与 ETF_BASKET 的 index 字段一致
+_INDEX_QUOTES: dict[str, tuple[str, str]] = {
+    "000300": ("sh", "沪深300"),
+    "000905": ("sh", "中证500"),
+    "000852": ("sh", "中证1000"),
+    "000688": ("sh", "科创50"),
+    "399006": ("sz", "创业板"),
+    "000016": ("sh", "上证50"),
+    "000010": ("sh", "上证180"),
+}
 
 _session = requests.Session()
 _session.headers.update({
@@ -122,7 +145,18 @@ def _level_rank(level: str) -> int:
 
 
 def _anomaly_level(ratio: float | None, percentile: float | None = None) -> str:
-    """主口径：相对 MA20 量比；辅口径：近两年滚动成交额分位。取更严重一级。"""
+    """主口径：近两年滚动成交额分位；辅口径：相对 MA20 量比。
+
+    分位为主的原因：
+    - 东财/同花顺看「成交额分位」，本页默认应与主流口径一致，否则会出现
+      「分位 96% 却显示正常」的矛盾（2026-11~12 就出现过）。
+    - 放量持续一两个月后，20 日均额本身被抬高，量比会回落到 1 附近，
+      但成交额仍处历史高位；此时量比会把真实状态藏起来。
+
+    口径约定（页面横幅与图例同此）：
+    - 分位 ≥ PCT_ALERT → 异常放量；≥ PCT_WATCH → 放量观察；其余按量比判「缩量/正常」。
+    - 分位缺失（历史太短）时退回量比。
+    """
     by_ratio = "未知"
     if ratio is not None:
         if ratio >= ANOMALY_ALERT:
@@ -143,11 +177,13 @@ def _anomaly_level(ratio: float | None, percentile: float | None = None) -> str:
         else:
             by_pct = "正常"
 
-    if by_ratio == "未知":
-        return by_pct
-    if by_pct == "未知":
-        return by_ratio
-    return by_ratio if _level_rank(by_ratio) >= _level_rank(by_pct) else by_pct
+    if by_pct != "未知":
+        if by_pct in ("异常放量", "放量观察"):
+            return by_pct
+        # 分位不高 → 不放大：只在量比也明显偏小时标「缩量」，否则「正常」。
+        # 这样既不会把高分位算成正常，也不会因为量比虚高就报异常。
+        return "缩量" if by_ratio == "缩量" else "正常"
+    return by_ratio
 
 
 def _percentile(value: float, sample: list[float]) -> float | None:
@@ -211,6 +247,7 @@ def _fetch_quotes_eastmoney() -> dict[str, dict]:
             "main_net": _num(row.get("f62"), 0),
             "main_net_pct": _num(row.get("f184"), 2),
             "mkt_cap": _num(row.get("f20") or row.get("f21"), 0),
+            "net_assets": None,
         }
     return out
 
@@ -254,25 +291,92 @@ def _fetch_quotes_sina() -> dict[str, dict]:
             "main_net": None,
             "main_net_pct": None,
             "mkt_cap": None,
+            "net_assets": None,
         }
     return out
 
 
+def _parse_tencent_quotes(text: str) -> dict[str, dict]:
+    """解析 qt.gtimg.cn 的 ETF 行情。
+
+    关键字段（用 510300 实测核对过）：
+    - 3 现价 / 4 昨收 / 5 今开 / 6 成交量(手) / 8 外盘 / 37 成交额(万元)
+    - 72 基金规模(元，约 597.76 亿)　—— 这是「基金资产净值」，不是市值，
+      所以份额 ≈ 规模 ÷ 现价，而不是旧代码里的「总市值 ÷ 现价」
+      （旧写法把净值当成市值再用市价除，份额被放大 4 倍多）。
+    """
+    out: dict[str, dict] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if '="' not in line:
+            continue
+        left, right = line.split('="', 1)
+        parts = right.rstrip('";').split("~")
+        if len(parts) < 82:
+            continue
+        code = str(parts[2] or left.split("_")[-1][-6:]).zfill(6)
+
+        def _f(idx: int):
+            raw = parts[idx] if idx < len(parts) else ""
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                return None
+
+        price = _f(3)
+        prev = _f(4)
+        vol_lots = _f(6)
+        amount_wan = _f(37)
+        net_assets = _f(72)
+        try:
+            change_pct = ((price / prev) - 1.0) * 100 if (price and prev) else None
+        except ZeroDivisionError:
+            change_pct = None
+        out[code] = {
+            "name": parts[1] or "",
+            "price": _num(price, 3),
+            "change_pct": _num(change_pct, 2),
+            "amount": _num((amount_wan or 0) * 1e4, 0) if amount_wan else None,
+            "volume": _num((vol_lots or 0) * 100, 0) if vol_lots is not None else None,  # 手 → 份
+            "turnover": _num(_f(38), 2),
+            "main_net": None,
+            "main_net_pct": None,
+            "mkt_cap": _num(_f(44) * 1e8, 0) if _f(44) else None,  # 流通市值（亿元 → 元）
+            "net_assets": _num(net_assets, 0),  # 基金规模（元）
+        }
+    return out
+
+
+def _fetch_quotes_tencent() -> dict[str, dict]:
+    """腾讯行情：成交额 + 基金规模（→ 官方份额近似），东财挂掉时的首选。"""
+    listing = ",".join(_sina_symbol(item) for item in ETF_BASKET)
+    resp = _session.get(
+        TENCENT_QUOTE_URL + listing,
+        headers={"Referer": "https://gu.qq.com/"},
+        timeout=REQUEST_TIMEOUT,
+    )
+    resp.raise_for_status()
+    return _parse_tencent_quotes(resp.content.decode("gbk", errors="ignore"))
+
+
 def fetch_quotes() -> tuple[dict[str, dict], str]:
-    """优先东财（含主力净额），失败则回退新浪成交额。东财易断线，只试一次后快速切新浪。"""
+    """行情优先级：东财（含主力净额）→ 腾讯（含基金规模）→ 新浪（只有成交额）。
+
+    东财 push2 在本机常整体断连（RemoteDisconnected），旧实现只回退到新浪，
+    而新浪不带任何市值/规模字段，导致「份额估算」长期为空、面板显示 0.0 亿。
+    """
     last_err = ""
-    try:
-        out = _fetch_quotes_eastmoney()
-        if out:
-            return out, "eastmoney"
-    except Exception as exc:  # noqa: BLE001
-        last_err = str(exc)
-    try:
-        out = _fetch_quotes_sina()
-        if out:
-            return out, "sina"
-    except Exception as exc:  # noqa: BLE001
-        last_err = f"{last_err}; sina:{exc}" if last_err else str(exc)
+    for name, fetcher in (
+        ("eastmoney", _fetch_quotes_eastmoney),
+        ("tencent", _fetch_quotes_tencent),
+        ("sina", _fetch_quotes_sina),
+    ):
+        try:
+            out = fetcher()
+            if out:
+                return out, name
+        except Exception as exc:  # noqa: BLE001
+            last_err = f"{last_err}; {name}:{exc}" if last_err else f"{name}:{exc}"
     return {}, last_err or "行情拉取失败"
 
 
@@ -572,7 +676,7 @@ def _download_tencent_trends(item: dict) -> tuple[pd.DataFrame, float | None]:
                     except ValueError:
                         continue
                     tval = hh * 100 + mm
-                    # 只保留常规交易时段（含 11:30 / 15:00）
+                    # 只保留常规交易时段（含 11:30 / 15:00）；收盘后盘后/结算行不要
                     if not ((930 <= tval <= 1130) or (1300 <= tval <= 1500)):
                         continue
                     price = float(parts[1])
@@ -600,6 +704,15 @@ def _download_tencent_trends(item: dict) -> tuple[pd.DataFrame, float | None]:
                     })
                 if len(rows) < 5:
                     raise ValueError(f"有效腾讯分时过少（{len(rows)}）")
+                # 腾讯收盘后会追加 1501~1519 的盘后/结算行，逐笔差分会把它们的量挤进
+                # 「15:00 那一分钟」；但收盘价必须取 15:00 的竞价成交价，
+                # 否则分时图的最后一根价会停在 14:59（实测 510300 停在 4.070 而收盘 4.067）。
+                close_rows = [r for r in rows if r["date"].endswith("15:00")]
+                if close_rows:
+                    final_close = float(close_rows[-1]["close"])
+                    rows[-1]["close"] = final_close
+                    rows[-1]["high"] = max(rows[-1]["high"], final_close)
+                    rows[-1]["low"] = min(rows[-1]["low"], final_close)
                 df = pd.DataFrame(rows)
                 df["date"] = pd.to_datetime(df["date"], errors="coerce")
                 df = df.dropna(subset=["date", "close"]).sort_values("date").drop_duplicates("date").reset_index(drop=True)
@@ -904,30 +1017,98 @@ def refresh_sh_index_history(force: bool = False) -> tuple[pd.DataFrame, str]:
         return cached, str(exc)
 
 
+def _fetch_em_amount_klines(item: dict, limit: int = HIST_FETCH) -> pd.DataFrame:
+    """东财日 K：官方成交额（元），与「成交额分位」口径一致。失败抛异常由调用方降级。"""
+    df = _download_em_klines(item, "day", limit=limit)
+    out = pd.DataFrame({
+        "date": pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d"),
+        "code": item["code"],
+        "close": df["close"].astype(float),
+        "volume": df["volume"].astype(float) if "volume" in df else None,
+        "amount": df["amount"].astype(float) if "amount" in df else None,
+    })
+    out = out.dropna(subset=["amount"])
+    if not len(out):
+        raise ValueError("东财日K无成交额")
+    return out
+
+
+def _latest_complete_trade_date() -> str | None:
+    """最近一个已收盘交易日（收盘 15:05 前算上一日），用来判断缓存是否过期。"""
+    now = datetime.now()
+    from trading_calendar import latest_trading_day
+
+    day = now.date()
+    if is_trading_day(day) and (now.hour, now.minute) < (15, 5):
+        day = latest_trading_day(day - timedelta(days=1))
+    else:
+        day = latest_trading_day(day)
+    return day.strftime("%Y-%m-%d")
+
+
+def _amount_cache_stale(cached: pd.DataFrame) -> bool:
+    """缓存里最后一个交易日是否明显落后于真实最近交易日。
+
+    旧实现判「今日已有」再跳过；但「今日」记的是 build_payload 写入的那一行，
+    一旦某天只补了一两只，之后就会永远跳过，图表卡在几天前（实测卡在 12-14，
+    而 12-11 的真实成交额直到下一次强制刷新前都不会来）。
+    """
+    if not len(cached):
+        return True
+    last = str(cached["date"].max())
+    target = _latest_complete_trade_date()
+    if not target:
+        return True
+    if last >= target:
+        return False
+    try:
+        gap = (datetime.strptime(target, "%Y-%m-%d") - datetime.strptime(last, "%Y-%m-%d")).days
+    except ValueError:
+        return True
+    return gap > AMOUNT_STALE_DAYS
+
+
 def refresh_amount_history(force: bool = False) -> tuple[pd.DataFrame, list[str]]:
-    """刷新各 ETF 日成交额缓存；今日已有且历史≥约两年时可跳过。"""
+    """刷新各 ETF 日成交额缓存。
+
+    数据源优先级：东财日K（官方成交额）→ 新浪日K（量×价近似）。
+    旧实现只走新浪，官方额不可用；一旦想用官方额又拿不到，就会整块报错，
+    所以这里逐只降级、逐只记录错误，不让单只失败拖垮整批。
+    """
     cached = _read_amount_cache()
-    today = datetime.now().strftime("%Y-%m-%d")
     errors: list[str] = []
     frames = [cached] if len(cached) else []
+    asof = _latest_complete_trade_date()
 
     counts: dict[str, int] = {}
-    have_today: set[str] = set()
+    last_dates: dict[str, str] = {}
     if len(cached):
         counts = cached.groupby("code")["date"].nunique().to_dict()
-        have_today = set(cached.loc[cached["date"] == today, "code"].astype(str))
+        last_dates = cached.groupby("code")["date"].max().to_dict()
 
     for item in ETF_BASKET:
         code = item["code"]
         enough = int(counts.get(code, 0)) >= MIN_HISTORY_BARS
-        if not force and code in have_today and enough:
+        up_to_date = bool(asof) and last_dates.get(code, "") >= (asof or "")
+        # 只有「该标的已够长且已到最近交易日」才跳过；否则一律补拉
+        if not force and enough and up_to_date:
             continue
+        df = None
         try:
             time.sleep(REQUEST_INTERVAL)
-            df = _fetch_sina_klines(item, datalen=HIST_FETCH)
+            df = _fetch_em_amount_klines(item, limit=HIST_FETCH)
+            df["source"] = "eastmoney"
+        except Exception as em_exc:  # noqa: BLE001
+            try:
+                time.sleep(REQUEST_INTERVAL)
+                df = _fetch_sina_klines(item, datalen=HIST_FETCH)
+                df["source"] = "sina"
+                errors.append(f"{code}:东财成交额不可用，已用新浪量×价近似")
+            except Exception as sina_exc:  # noqa: BLE001
+                errors.append(f"{code}:{em_exc} / sina:{sina_exc}")
+                continue
+        if df is not None and len(df):
             frames.append(df)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{code}:{exc}")
 
     if not frames:
         return cached, errors
@@ -950,56 +1131,132 @@ def _avg_amount(history: pd.DataFrame, code: str, exclude_date: str | None) -> f
     return float(tail["amount"].mean())
 
 
-def _status_text(anomaly_counts: dict, basket_ratio: float | None, share_flow: float | None) -> str:
-    """状态只反映成交放量。份额估算另见 share_flow，不盖过成交结论。"""
+def _status_text(
+    anomaly_counts: dict,
+    basket_ratio: float | None,
+    share_flow: float | None,
+    basket_level: str | None = None,
+) -> str:
+    """状态只反映成交放量。份额估算另见 share_flow，不盖过成交结论。
+
+    篮子口径跟个股一样以「近两年分位」为主（basket_level 由 _anomaly_level 给出），
+    不再单用量比，否则会出现「12 只个股异常、整体却显示成交平静」。
+    """
     _ = share_flow
     alerts = anomaly_counts.get("异常放量", 0)
     watches = anomaly_counts.get("放量观察", 0)
-    if alerts >= 3 or (basket_ratio is not None and basket_ratio >= ANOMALY_ALERT):
+    basket = basket_level or _anomaly_level(basket_ratio)
+    half = max(1, sum(anomaly_counts.values()) // 2)
+    if basket == "异常放量" or alerts >= 3 or (alerts >= 1 and alerts + watches >= half):
         return "篮子异常放量"
-    if alerts >= 1 or watches >= 3 or (basket_ratio is not None and basket_ratio >= ANOMALY_WATCH):
+    if basket == "放量观察" or alerts >= 1 or watches >= 3:
         return "放量观察"
-    if basket_ratio is not None and basket_ratio < 0.7:
+    if basket == "缩量" or (basket_ratio is not None and basket_ratio < 0.7):
         return "整体缩量"
     return "成交平静"
 
 
-def _try_share_snapshot(quotes: dict[str, dict]) -> tuple[pd.DataFrame, str]:
-    """用行情里的总市值/现价粗估份额并 append；失败则返回已有缓存。"""
-    _ensure_cache_dir()
-    existing = pd.DataFrame(columns=["date", "code", "shares"])
-    if SHARE_CACHE.exists():
-        try:
-            existing = pd.read_csv(SHARE_CACHE, dtype={"code": str})
-            existing["code"] = existing["code"].astype(str).str.zfill(6)
-            existing["date"] = pd.to_datetime(existing["date"]).dt.strftime("%Y-%m-%d")
-        except Exception:
-            existing = pd.DataFrame(columns=["date", "code", "shares"])
+def _snapshot_trade_date() -> str:
+    """份额快照应记到哪个交易日。
 
-    today = datetime.now().strftime("%Y-%m-%d")
+    盘中/收盘前拉到的是「今天」，但收盘后当天份额要等登记结算，
+    所以记到「最近一个已收盘交易日」，保证相邻两天的 Δ份额 是整日口径。
+    """
+    from trading_calendar import latest_trading_day
+
+    now = datetime.now()
+    day = now.date()
+    if is_trading_day(day) and (now.hour, now.minute) < (15, 5):
+        day = latest_trading_day(day - timedelta(days=1))
+    else:
+        day = latest_trading_day(day)
+    return day.strftime("%Y-%m-%d")
+
+
+def _shares_from_quotes(quotes: dict[str, dict]) -> list[dict]:
+    """用行情自带的规模/市值字段估算 ETF 总份额。
+
+    腾讯 f72「基金规模」= 基金资产净值（元），份额 ≈ 规模 ÷ 现价，与交易所份额误差在 1% 内；
+    东财 f20/f21 是「总市值」口径，份额 = 市值 ÷ 现价，也是同义。
+    """
     rows = []
     for item in ETF_BASKET:
         q = quotes.get(item["code"]) or {}
         price = q.get("price")
-        mkt = q.get("mkt_cap")
-        if not price or not mkt:
+        if not price:
+            continue
+        base = q.get("net_assets") or q.get("mkt_cap")
+        if not base:
             continue
         try:
-            shares = float(mkt) / float(price)
+            shares = float(base) / float(price)
         except (TypeError, ValueError, ZeroDivisionError):
             continue
-        rows.append({"date": today, "code": item["code"], "shares": shares, "source": "mkt_cap_proxy"})
+        if shares <= 0:
+            continue
+        source = "fund_scale" if q.get("net_assets") else "mkt_cap_proxy"
+        rows.append({"date": "", "code": item["code"], "shares": shares, "source": source})
+    return rows
 
-    if not rows:
-        return existing, "份额代理暂缺（行情未带回市值）"
 
-    fresh = pd.DataFrame(rows)
+def _read_share_cache() -> pd.DataFrame:
+    if not SHARE_CACHE.exists():
+        return pd.DataFrame(columns=["date", "code", "shares", "source"])
+    try:
+        df = pd.read_csv(SHARE_CACHE, dtype={"code": str})
+        if not {"date", "code", "shares"}.issubset(df.columns):
+            raise ValueError("列不全")
+        df["code"] = df["code"].astype(str).str.zfill(6)
+        df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+        return df.drop_duplicates(["date", "code"], keep="last").sort_values(["date", "code"])
+    except Exception:  # noqa: BLE001
+        return pd.DataFrame(columns=["date", "code", "shares", "source"])
+
+
+def _try_share_snapshot(quotes: dict[str, dict], trade_date: str | None = None) -> tuple[pd.DataFrame, str]:
+    """追加当日份额快照；拉不到就沿用已有缓存，不再用「日期错位」的行情顶上去。
+
+    必须在盘中/收盘后第一次刷新就记下来：份额面板要的是 **Δ份额**，
+    如果只在收盘后才记，则今天永远只有一个点，Δ 只能跨好几天算，金额被放大数倍。
+    同一交易日多次刷新会覆盖（keep="last"），不会把累计样本撑大。
+    """
+    _ensure_cache_dir()
+    existing = _read_share_cache()
+    fresh_rows = _shares_from_quotes(quotes)
+
+    # 历史里迁移期留下的「总市值÷现价」代理（数值约放大 4 倍），不能和新的
+    # 「基金规模÷现价」混在一条线里，否则第一次出现会算出巨额假申购。
+    if len(existing) and "source" in existing.columns:
+        bad = existing["source"] == "mkt_cap_proxy"
+        if bad.any():
+            existing = existing[~bad].reset_index(drop=True)
+
+    if not fresh_rows:
+        return existing, "份额代理暂缺（行情未带回基金规模）"
+
+    fresh = pd.DataFrame(fresh_rows)
+    # 快照记到「实际成交日」，保证相邻快照之间的 Δ份额 是整日口径
+    snap_date = trade_date or _snapshot_trade_date()
+    fresh["date"] = snap_date
+
     merged = pd.concat([existing, fresh], ignore_index=True)
     merged = merged.drop_duplicates(["date", "code"], keep="last")
+    merged = merged.sort_values(["date", "code"]).reset_index(drop=True)
+    merged = merged[pd.to_numeric(merged["shares"], errors="coerce").fillna(0) > 0].reset_index(drop=True)
     tmp = SHARE_CACHE.with_suffix(".tmp")
     merged.to_csv(tmp, index=False, encoding="utf-8")
     os.replace(tmp, SHARE_CACHE)
-    return merged, "mkt_cap_proxy（非交易所官方份额）"
+
+    dates = sorted(merged["date"].unique())
+    if len(dates) < 2:
+        return merged, f"份额已记录（{snap_date}），需至少两个交易日快照才能算 Δ份额"
+    prev = dates[-2]
+    try:
+        gap = (datetime.strptime(snap_date, "%Y-%m-%d") - datetime.strptime(prev, "%Y-%m-%d")).days
+    except ValueError:
+        gap = 0
+    span = "（上一快照 %s，跨 %d 天）" % (prev, gap) if gap > 1 else ""
+    return merged, f"份额代理：腾讯/东财基金规模 ÷ 现价（{snap_date}→{prev}）{span}"
 
 
 def _quote_amount_sum(quotes: dict[str, dict]) -> float:
@@ -1009,6 +1266,22 @@ def _quote_amount_sum(quotes: dict[str, dict]) -> float:
         if amount is not None and amount > 0:
             total += float(amount)
     return total
+
+
+def _missing_quote_codes(quotes: dict[str, dict]) -> list[str]:
+    """观察池里没有拿到有效成交额的标的。
+
+    旧实现只判断「合计成交额 > 0」，导致少抓一两只（接口偶发失败）时
+    篮子合计悄悄变小，页面上完全看不出问题（实测 510300 整只缺失，
+    合计 372 亿 vs 真实 428 亿，没有任何提示）。
+    """
+    missing = []
+    for item in ETF_BASKET:
+        q = quotes.get(item["code"]) or {}
+        amount = q.get("amount")
+        if amount is None or float(amount) <= 0:
+            missing.append(item["code"])
+    return missing
 
 
 def _basket_daily_amounts(history: pd.DataFrame) -> pd.DataFrame:
@@ -1026,19 +1299,35 @@ def _basket_daily_amounts(history: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _complete_basket_dates(grouped: pd.DataFrame) -> set[str]:
+    """篮子合计里「成交额已完整」的交易日集合。
+
+    用近 20 个正成交日的中位数作参照：低于它 20%（且低于 50 亿）的日子视为
+    开盘初/尾盘残缺，不参与分位、量比和「最近交易日」判定。
+    旧实现只在取「最近交易日」时过滤，分位和量比照常拿残缺日去比，
+    结果出现「分位 96% 却判正常」的错位。
+    """
+    if grouped is None or not len(grouped):
+        return set()
+    g = grouped[pd.to_numeric(grouped["amount"], errors="coerce").fillna(0) > 0]
+    if not len(g):
+        return set()
+    recent = pd.to_numeric(g.tail(20)["amount"], errors="coerce").dropna()
+    floor = float(recent.median()) * INCOMPLETE_DAY_RATIO if len(recent) else 0.0
+    floor = max(floor, INCOMPLETE_DAY_FLOOR)
+    complete = g[pd.to_numeric(g["amount"], errors="coerce") >= floor]
+    return {str(d) for d in complete["date"].tolist()}
+
+
 def _last_effective_trade_date(history: pd.DataFrame) -> str | None:
     """取篮子合计成交额足够完整的最近交易日（过滤开盘初残缺日）。"""
     grouped = _basket_daily_amounts(history)
-    grouped = grouped[grouped["amount"] > 0]
+    grouped = grouped[pd.to_numeric(grouped["amount"], errors="coerce").fillna(0) > 0]
     if not len(grouped):
         return None
-    # 用近 20 个正成交日的中位数作完整度参照
-    recent = grouped.tail(20)["amount"]
-    floor = float(recent.median()) * 0.20 if len(recent) else 0.0
-    floor = max(floor, 5e9)  # 至少 50 亿，避免把开盘几分钟当成完整日
-    complete = grouped[grouped["amount"] >= floor]
-    if len(complete):
-        return str(complete["date"].iloc[-1])
+    complete = _complete_basket_dates(grouped)
+    if complete:
+        return str(max(complete))
     return str(grouped["date"].iloc[-1])
 
 
@@ -1056,9 +1345,13 @@ def _quotes_usable_for_today(quotes: dict[str, dict], history: pd.DataFrame, pre
     """当日行情未成形时回退上一交易日。
 
     开盘前 amount=0；开盘初只有很小成交额时也不切到今日，避免整页显示近 0。
+    另外：观察池有标的缺成交额时，也回退上一交易日，避免「半篮子」被当成完整日
+    写进成交额缓存（那是不可逆的污染——参差的行会一直留在 amounts.csv 里）。
     """
     today_sum = _quote_amount_sum(quotes)
     if today_sum <= 0:
+        return False
+    if _missing_quote_codes(quotes):
         return False
     prev_sum = _history_day_amount(history, prev_day)
     now = datetime.now()
@@ -1071,13 +1364,49 @@ def _quotes_usable_for_today(quotes: dict[str, dict], history: pd.DataFrame, pre
     return today_sum >= 5e9
 
 
+def _index_change_map() -> dict[str, dict]:
+    """各宽基指数当日涨跌（新浪指数行情），供「下跌放量 / 上涨放量」区分使用。"""
+    codes = ",".join(f"{m}{c}" for c, (m, _n) in _INDEX_QUOTES.items())
+    out: dict[str, dict] = {}
+    try:
+        resp = _session.get(
+            "https://hq.sinajs.cn/list=" + codes,
+            headers={"Referer": "https://finance.sina.com.cn/"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        text = resp.content.decode("gbk", errors="ignore")
+    except Exception:  # noqa: BLE001
+        return out
+    for line in text.splitlines():
+        if '="' not in line:
+            continue
+        left, right = line.split('="', 1)
+        sym = left.split("_")[-1]
+        parts = right.rstrip('";').split(",")
+        if len(parts) < 4:
+            continue
+        try:
+            cur = float(parts[3])
+            prev = float(parts[2])
+        except (TypeError, ValueError):
+            continue
+        if not prev:
+            continue
+        name = _INDEX_QUOTES.get(sym[2:], (None, sym))[1]
+        out[name] = {
+            "close": _num(cur, 2),
+            "change_pct": _num((cur / prev - 1.0) * 100, 2),
+        }
+    return out
+
+
 def build_payload(force: bool = False) -> dict:
     quotes, quote_status = fetch_quotes()
     history, hist_errors = refresh_amount_history(force=force)
     sh_index, sh_status = refresh_sh_index_history(force=force)
     if sh_status not in ("live", "cache"):
         hist_errors.append(f"上证指数:{sh_status}")
-    share_df, share_note = _try_share_snapshot(quotes)
 
     asof = datetime.now().strftime("%Y-%m-%d %H:%M")
     # 用「有有效成交额」的最近交易日；开盘前东财常返回 amount=0，不能当作成交日
@@ -1089,8 +1418,8 @@ def build_payload(force: bool = False) -> dict:
     quotes_usable = _quotes_usable_for_today(quotes, history, trade_date)
     if quotes and quotes_usable:
         # 若行情有成交额，把今日点写入缓存以便量比含今日
-        # 东财 f5 多为「手」；新浪为「股」
-        vol_as_lot = quote_status == "eastmoney"
+        # 东财 f5 多为「手」；新浪为「股」；腾讯为「手」
+        vol_as_lot = quote_status in ("eastmoney", "tencent")
         today_rows = []
         for item in ETF_BASKET:
             q = quotes.get(item["code"]) or {}
@@ -1117,10 +1446,40 @@ def build_payload(force: bool = False) -> dict:
             _write_amount_cache(history)
             trade_date = _last_effective_trade_date(history) or trade_date
 
+    # ---- 篮子合计序列：先算完整度，再用同一份数据算分位/量比，避免两套口径打架 ----
+    hist_agg = _basket_daily_amounts(history)
+    hist_agg = hist_agg[pd.to_numeric(hist_agg["amount"], errors="coerce").fillna(0) > 0] if len(hist_agg) else hist_agg
+    complete_dates = _complete_basket_dates(hist_agg) if len(hist_agg) else set()
+    if len(hist_agg) and complete_dates:
+        last_complete = str(hist_agg.loc[hist_agg["date"].isin(complete_dates), "date"].max())
+        if trade_date == today and last_complete != today and not quotes_usable:
+            trade_date = last_complete
+    basket_pct_by_date: dict[str, float | None] = {}
+    basket_ratio_by_date: dict[str, float | None] = {}
+    if len(hist_agg):
+        seq_amts = hist_agg["amount"].tolist()
+        seq_dates = hist_agg["date"].tolist()
+        for i, (d, amt) in enumerate(zip(seq_dates, seq_amts)):
+            if d not in complete_dates:
+                basket_pct_by_date[d] = None
+                basket_ratio_by_date[d] = None
+                continue
+            window = seq_amts[max(0, i - LOOKBACK):i]
+            avg = (sum(window) / len(window)) if len(window) >= max(5, LOOKBACK // 2) else None
+            hist_for_pct = seq_amts[max(0, i - PCT_WINDOW):i]
+            basket_pct_by_date[d] = (
+                _percentile(amt, hist_for_pct) if len(hist_for_pct) >= LOOKBACK else None
+            )
+            basket_ratio_by_date[d] = (amt / avg) if avg else None
+
+    # 份额快照：此时 trade_date 已是确定的成交日，快照记到这一天，Δ份额 才是整日口径
+    share_df, share_note = _try_share_snapshot(quotes, trade_date)
+
     items = []
     anomaly_counts = {"异常放量": 0, "放量观察": 0, "缩量": 0, "正常": 0, "未知": 0}
     total_amount = 0.0
     total_main = 0.0
+    main_net_n = 0  # 有主力净额数据的标的数：0 表示当前行情源不带该字段（不是「净额 0」）
     avg_sum = 0.0  # 各标的 20 日均额之和，用于篮子量比
     using_live_quotes = bool(quotes_usable and trade_date == datetime.now().strftime("%Y-%m-%d"))
 
@@ -1149,7 +1508,9 @@ def build_payload(force: bool = False) -> dict:
                 hist_close = float(row.iloc[-1]["close"])
         avg20 = _avg_amount(history, code, exclude_date=trade_date)
         ratio = (amount / avg20) if (amount is not None and avg20) else None
-        level = _anomaly_level(ratio)
+        # 个股沿用篮子当日的分位，保证「个股没报异常、篮子却报异常」这种矛盾不再出现
+        pct_today = basket_pct_by_date.get(trade_date)
+        level = _anomaly_level(ratio, pct_today)
         anomaly_counts[level] = anomaly_counts.get(level, 0) + 1
 
         if amount is not None:
@@ -1157,6 +1518,7 @@ def build_payload(force: bool = False) -> dict:
         main_net = q.get("main_net") if using_live_quotes else None
         if main_net is not None:
             total_main += main_net
+            main_net_n += 1
         if avg20:
             avg_sum += avg20
 
@@ -1178,7 +1540,7 @@ def build_payload(force: bool = False) -> dict:
 
         items.append({
             "code": code,
-            "name": q.get("name") or item["name"],
+            "name": item["name"],  # 固定用观察池名，避免行情源把名字截断成「沪深300」「创业板」
             "index": item["index"],
             "core": bool(item["core"]),
             "price": q.get("price") if q.get("price") is not None else _num(hist_close, 3),
@@ -1188,6 +1550,7 @@ def build_payload(force: bool = False) -> dict:
             "avg20": _num(avg20, 0),
             "avg20_yi": _num((avg20 or 0) / 1e8, 2) if avg20 is not None else None,
             "ratio": _num(ratio, 2),
+            "percentile": _num(pct_today, 1) if pct_today is not None else None,
             "anomaly": level,
             "main_net": main_net,
             "main_net_yi": _num((main_net or 0) / 1e8, 2) if main_net is not None else None,
@@ -1202,7 +1565,32 @@ def build_payload(force: bool = False) -> dict:
 
     basket_avg = avg_sum if avg_sum else None
     basket_ratio = (total_amount / basket_avg) if (basket_avg and total_amount) else None
+    basket_pct = basket_pct_by_date.get(trade_date)
+    basket_level = _anomaly_level(basket_ratio, basket_pct)
     share_flow = share_flow_total if share_flow_n else None
+    main_net_available = main_net_n > 0
+
+    # 核心四只同步度：沪深300 四只里同时放量的只数，用于区分「指数级资金」与单只尖峰
+    core_items = [it for it in items if it["core"]]
+    core_alerts = sum(1 for it in core_items if it["anomaly"] == "异常放量")
+    core_watches = sum(1 for it in core_items if it["anomaly"] in ("异常放量", "放量观察"))
+    core_resonance = {
+        "alerts": core_alerts,
+        "watches": core_watches,
+        "total": len(core_items),
+        "label": (
+            "四只同步异常" if core_alerts == len(core_items) and len(core_items)
+            else "多只异常" if core_alerts >= 2
+            else "同步放量观察" if core_watches >= 3
+            else "未同步"
+        ),
+    }
+
+    # 指数涨跌：分指数卡片与「下跌放量 / 上涨放量」判定共用
+    try:
+        index_quotes = _index_change_map()
+    except Exception:  # noqa: BLE001
+        index_quotes = {}
 
     # 按指数汇总今日成交
     by_index: dict[str, dict] = {}
@@ -1217,13 +1605,16 @@ def build_payload(force: bool = False) -> dict:
         if name not in by_index:
             continue
         b = by_index[name]
+        iq = index_quotes.get(name) or {}
         index_rows.append({
             "index": name,
             "amount_yi": _num(b["amount"] / 1e8, 2),
             "main_net_yi": (
-                _num(b["main_net"] / 1e8, 2) if using_live_quotes else None
+                _num(b["main_net"] / 1e8, 2) if (using_live_quotes and main_net_available) else None
             ),
             "alerts": b["alerts"],
+            "change_pct": iq.get("change_pct"),
+            "close": iq.get("close"),
         })
 
     # 整体宽基成交额时间序列（篮子合计，全历史）+ 上证指数对齐
@@ -1246,28 +1637,17 @@ def build_payload(force: bool = False) -> dict:
                 float(chg) if chg is not None else None,
             )
 
-    if len(history):
-        codes = {x["code"] for x in ETF_BASKET}
-        pivot = (
-            history[history["code"].isin(codes)]
-            .groupby("date", as_index=False)["amount"]
-            .sum()
-            .sort_values("date")
-        )
-        amounts = pivot["amount"].tolist()
-        dates = pivot["date"].tolist()
-        for i, (d, amt) in enumerate(zip(dates, amounts)):
-            window = amounts[max(0, i - LOOKBACK):i]
-            avg = (sum(window) / len(window)) if len(window) >= max(5, LOOKBACK // 2) else None
-            ratio = (amt / avg) if avg else None
-            # 用「当日之前」近两年窗口算分位，避免偷看未来，也避免十年成交抬升失真
-            hist_for_pct = amounts[max(0, i - PCT_WINDOW):i]
-            pct = _percentile(amt, hist_for_pct) if len(hist_for_pct) >= LOOKBACK else None
+    if len(hist_agg):
+        # 与上面 basket_pct_by_date / basket_ratio_by_date 同一份序列、同一套完整度过滤，
+        # 保证「KPI 里说的量比」和「图表柱色」不会是两套口径
+        for d, amt in zip(hist_agg["date"].tolist(), hist_agg["amount"].tolist()):
+            ratio = basket_ratio_by_date.get(d)
+            pct = basket_pct_by_date.get(d)
             level = _anomaly_level(ratio, pct)
             sh_close, sh_chg = sh_map.get(d, (None, None))
             aggregate_series["dates"].append(d)
             aggregate_series["amount_yi"].append(_num(amt / 1e8, 2))
-            aggregate_series["avg20_yi"].append(_num((avg or 0) / 1e8, 2) if avg else None)
+            aggregate_series["avg20_yi"].append(_num((amt / ratio) / 1e8, 2) if ratio else None)
             aggregate_series["ratio"].append(_num(ratio, 2))
             aggregate_series["percentile"].append(_num(pct, 1) if pct is not None else None)
             aggregate_series["anomaly"].append(level)
@@ -1306,14 +1686,17 @@ def build_payload(force: bool = False) -> dict:
             "month_bars": MONTH_BARS,
         },
         "summary": {
-            "status": _status_text(anomaly_counts, basket_ratio, share_flow),
+            "status": _status_text(anomaly_counts, basket_ratio, share_flow, basket_level),
             "total_amount_yi": _num(total_amount / 1e8, 2),
             "basket_avg20_yi": _num((basket_avg or 0) / 1e8, 2) if basket_avg else None,
             "basket_ratio": _num(basket_ratio, 2),
-            "basket_anomaly": _anomaly_level(basket_ratio),
+            "basket_percentile": _num(basket_pct, 1) if basket_pct is not None else None,
+            "basket_anomaly": basket_level,
+            "core_resonance": core_resonance,
             "main_net_yi": (
-                _num(total_main / 1e8, 2) if using_live_quotes else None
+                _num(total_main / 1e8, 2) if main_net_available else None
             ),
+            "main_net_available": main_net_available,
             "share_flow_yi": _num((share_flow or 0) / 1e8, 2) if share_flow is not None else None,
             "anomaly_counts": anomaly_counts,
             "alert_count": anomaly_counts.get("异常放量", 0),
@@ -1324,6 +1707,12 @@ def build_payload(force: bool = False) -> dict:
         "items": items,
         "by_index": index_rows,
         "aggregate": aggregate_series,
+        "scoring": {
+            "primary": "percentile",
+            "pct_window": PCT_WINDOW,
+            "pct_watch": PCT_WATCH,
+            "pct_alert": PCT_ALERT,
+        },
         "kline_meta": {
             "default_code": (alerts[0]["code"] if alerts else (items[0]["code"] if items else "510300")),
             "default_period": "intraday",
@@ -1336,6 +1725,7 @@ def build_payload(force: bool = False) -> dict:
                     "core": bool(it["core"]),
                     "anomaly": it.get("anomaly"),
                     "ratio": it.get("ratio"),
+                    "percentile": it.get("percentile"),
                     "amount_yi": it.get("amount_yi"),
                 }
                 for it in items

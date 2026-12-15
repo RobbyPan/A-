@@ -52,6 +52,25 @@ def _refresh_us_themes(quiet: bool = False) -> dict:
     return refresh_full(quiet=quiet)
 
 
+def _refresh_high_div(quiet: bool = False) -> dict:
+    from high_div import refresh_full
+
+    return refresh_full(quiet=quiet)
+
+
+def _refresh_calendar(quiet: bool = False) -> dict:
+    from calendar_themes import refresh_full
+
+    return refresh_full(quiet=quiet)
+
+
+def _refresh_wave(quiet: bool = False) -> dict:
+    """波浪形态图：离线读本地行情重画五张图，不抓网。"""
+    from wave_charts import refresh_full
+
+    return refresh_full(quiet=quiet)
+
+
 # 新增外围模块：在此追加一项，并实现对应 refresh_full。
 FULL_MODULES: list[FullModule] = [
     {"key": "avg_price", "title": "平均股价", "refresh": _refresh_avg_price},
@@ -59,6 +78,9 @@ FULL_MODULES: list[FullModule] = [
     {"key": "etf_scale", "title": "ETF规模", "refresh": _refresh_etf_scale},
     {"key": "fed", "title": "美联储", "refresh": _refresh_fed},
     {"key": "us_themes", "title": "美股主题", "refresh": _refresh_us_themes},
+    {"key": "high_div", "title": "高股息", "refresh": _refresh_high_div},
+    {"key": "calendar", "title": "日历题材", "refresh": _refresh_calendar},
+    {"key": "wave", "title": "波浪形态", "refresh": _refresh_wave},
 ]
 
 
@@ -70,4 +92,7 @@ REQUIRED_FULL_KEYS: tuple[str, ...] = (
     "etf_scale",
     "fed",
     "us_themes",
+    "high_div",
+    "calendar",
+    "wave",
 )

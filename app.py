@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import socket
 import threading
@@ -42,6 +43,79 @@ RETRY_INTERVAL = 15 * 60
 CHECK_INTERVAL = 60
 
 app = Flask(__name__)
+
+# 首页会把历史序列、spark SVG 内联进 HTML，单个页面可达 400KB+。
+# 这些文本压缩率极高（gzip 约 18%），加一层响应压缩能显著降低传输与渲染等待。
+_GZIP_MIN_BYTES = 1024
+_GZIP_RATIO_LIMIT = 0.95  # 压不动就不压
+_GZIP_TYPES = (
+    "text/html", "text/css", "text/plain",
+    "application/javascript", "text/javascript", "application/x-javascript",
+    "application/json", "image/svg+xml", "application/xml",
+)
+# 静态文件压缩缓存：{请求路径: (mtime, gzip 字节)}
+_STATIC_GZIP_CACHE: dict[str, tuple[float, bytes]] = {}
+
+
+@app.after_request
+def _gzip_response(resp):
+    """对文本类响应做 gzip。
+
+    静态文件（echarts.min.js 有 1MB）走 send_file 直通，这里也要压缩：
+    首次读取后按 (路径, mtime) 缓存压缩结果，避免每次请求重复压。
+    """
+    global _STATIC_GZIP_CACHE
+    try:
+        if resp.status_code != 200:
+            return resp
+        if resp.headers.get("Content-Encoding"):
+            return resp
+        if "gzip" not in (request.headers.get("Accept-Encoding") or "").lower():
+            return resp
+        ctype = (resp.content_type or "").split(";")[0].strip().lower()
+        if not any(ctype == t or ctype.startswith(t) for t in _GZIP_TYPES):
+            return resp
+
+        # 静态文件：用 mtime 做缓存键，直接读文件压缩（直通响应的 get_data 不可靠）
+        if resp.direct_passthrough:
+            path = request.path
+            try:
+                fp = Path(app.root_path) / path.lstrip("/")
+                mtime = fp.stat().st_mtime
+            except OSError:
+                return resp
+            hit = _STATIC_GZIP_CACHE.get(path)
+            if hit and hit[0] == mtime:
+                packed = hit[1]
+            else:
+                try:
+                    data = fp.read_bytes()
+                except OSError:
+                    return resp
+                if len(data) < _GZIP_MIN_BYTES:
+                    return resp
+                packed = gzip.compress(data, 6)
+                if len(packed) >= len(data) * _GZIP_RATIO_LIMIT:
+                    return resp
+                _STATIC_GZIP_CACHE[path] = (mtime, packed)
+            resp.direct_passthrough = False
+            resp.set_data(packed)
+        else:
+            data = resp.get_data()
+            if len(data) < _GZIP_MIN_BYTES:
+                return resp
+            packed = gzip.compress(data, 6)
+            if len(packed) >= len(data) * _GZIP_RATIO_LIMIT:
+                return resp
+            resp.set_data(packed)
+
+        resp.headers["Content-Encoding"] = "gzip"
+        resp.headers["Content-Length"] = str(len(packed))
+        vary = resp.headers.get("Vary")
+        resp.headers["Vary"] = f"{vary}, Accept-Encoding" if vary else "Accept-Encoding"
+        return resp
+    except Exception:  # noqa: BLE001 - 压缩失败绝不能影响正常响应
+        return resp
 
 
 def _latest_closed_session(now: datetime) -> date | None:
@@ -177,7 +251,11 @@ def index():
     path = OUT_DIR / "index.html"
     if not path.exists():
         return _placeholder_page(STATUS.get("message") or "正在等待最近交易日的收盘数据。")
-    return send_file(path, max_age=0)
+    # 静态首页可能早于导航清单生成；提供时注入当前侧栏，避免新模块没有入口。
+    from topnav import inject_topnav
+
+    html = path.read_text(encoding="utf-8")
+    return Response(inject_topnav(html, "home"), mimetype="text/html; charset=utf-8")
 
 
 @app.route("/history")
@@ -185,7 +263,12 @@ def history():
     from history_view import render_history_page
 
     code = request.args.get("code", "000300.SH")
-    return render_history_page(code, request.args.get("start"), request.args.get("end"))
+    return render_history_page(
+        code,
+        request.args.get("start"),
+        request.args.get("end"),
+        rng=request.args.get("range"),
+    )
 
 
 @app.route("/ratios")
@@ -263,6 +346,103 @@ def us_themes():
 def api_us_themes():
     """默认读统一缓存；refresh=1 时单独重拉（一般请用 POST /api/refresh）。"""
     from us_themes import build_payload, load_payload_cache
+
+    force = request.args.get("refresh") in ("1", "true", "yes")
+    try:
+        if force:
+            data = build_payload(force=True)
+        else:
+            data = load_payload_cache()
+            if not data:
+                data = build_payload(force=False)
+        return jsonify({"ok": True, "data": data})
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/high-div")
+def high_div():
+    from high_div_view import render_high_div_page
+
+    return render_high_div_page()
+
+
+@app.route("/api/high-div")
+def api_high_div():
+    """默认读统一缓存；refresh=1 时单独重拉（一般请用 POST /api/refresh）。"""
+    from high_div import build_payload, load_payload_cache
+
+    force = request.args.get("refresh") in ("1", "true", "yes")
+    try:
+        if force:
+            data = build_payload(force=True)
+        else:
+            data = load_payload_cache()
+            if not data:
+                data = build_payload(force=False)
+        return jsonify({"ok": True, "data": data})
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/calendar")
+def calendar_themes():
+    from calendar_themes_view import render_calendar_themes_page
+
+    raw = (request.args.get("month") or "").strip()
+    month = None
+    if raw.isdigit():
+        m = int(raw)
+        if 1 <= m <= 12:
+            month = m
+    return render_calendar_themes_page(month)
+
+
+@app.route("/wave")
+def wave_charts():
+    """波浪形态图：上图上证、下 2×2 四指数，点击放大。"""
+    from wave_charts_view import render_wave_charts_page
+
+    return render_wave_charts_page(request.args.get("set"))
+
+
+@app.route("/api/wave/refresh", methods=["POST"])
+def api_wave_refresh():
+    """只重画五张波浪图（离线读本地行情，约 1 秒）。"""
+    from wave_charts import refresh_full
+
+    try:
+        return jsonify(refresh_full(quiet=True))
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/wave-img/<set_id>/<fname>")
+def wave_image(set_id: str, fname: str):
+    """只放行 output/wave/<日期>/xxx.png，避免路径穿越。"""
+    import re
+
+    from wave_charts import WAVE_DIR
+
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", set_id) or not fname.endswith(".png"):
+        return jsonify({"ok": False, "error": "参数不合法"}), 400
+    base = WAVE_DIR.resolve()
+    path = (base / set_id / fname).resolve()
+    try:
+        path.relative_to(base)
+    except ValueError:
+        return jsonify({"ok": False, "error": "参数不合法"}), 400
+    if not path.exists():
+        return jsonify({"ok": False, "error": "图片不存在"}), 404
+    resp = send_file(path, mimetype="image/png", max_age=0)
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return resp
+
+
+@app.route("/api/calendar")
+def api_calendar_themes():
+    """默认读统一缓存；refresh=1 时单独重拉（一般请用 POST /api/refresh）。"""
+    from calendar_themes import build_payload, load_payload_cache
 
     force = request.args.get("refresh") in ("1", "true", "yes")
     try:

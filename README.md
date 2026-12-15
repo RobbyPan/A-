@@ -79,6 +79,11 @@ A-/
 ├─ history_view.py         历史数据页（时间范围、曲线、明细、清理、CSV）
 ├─ ratio.py / ratio_view.py          创业板/中证红利比值计算与首页嵌入模块
 ├─ us_themes.py / us_themes_view.py  美股主题 ETF 收盘涨跌
+├─ high_div.py / high_div_view.py    高股息分档买点（稳健/平衡/周期）
+├─ wave_charts.py / wave_charts_view.py  波浪形态图（五指数五浪+A浪、四形态推演、结构告警）
+├─ calendar_themes.py / calendar_themes_view.py  日历题材（当月窗口、代表个股、衰减提示）
+├─ calendar_backtest.py     日历题材窗口的历史回测（近 5 年月度样本 → A–D 评级）
+├─ rotation_study.py / rotation_relay.py  板块轮动研究脚本（震荡期轮动覆盖度 / 接力指标）
 ├─ avg_price.py / avg_price_view.py  A股平均股价（800005）K线
 ├─ etf_scale.py / etf_scale_view.py  ETF 规模相关页
 ├─ guojia_dui.py / guojia_dui_view.py 国家队相关页
@@ -89,6 +94,7 @@ A-/
 ├─ trading_calendar.py     A股交易日历（周末 + 法定节假日）
 ├─ app.py                  Flask 本地应用、后台更新线程、全部 HTTP 接口
 ├─ tests/                  最小单测（python -m unittest）
+├─ skills/wave-charts/     波浪图生成规范（Agent 复现同一套五张图时必读）
 ├─ seed/                   离线种子数据（如 800005 K线）
 ├─ static/                 前端静态资源（echarts 等）
 ├─ run.bat                 浏览器模式启动脚本（可选）
@@ -392,7 +398,7 @@ PB 分位 = pct(PB)
    - 两种情况都**不会**把旧日期数据记成 T，快照按各自真实日期入库；
 8. 写库、按 `as_of` 裁剪到 `HISTORY_YEARS` 年；
 9. 生成 `output/index.html`、`latest.csv`、`latest.json`、`ratios.json`；
-10. 按 [`full_modules.py`](./full_modules.py) 统一刷新外围模块（平均股价 / 国家队 / ETF 规模 / 美联储等），写入 `data/full/*.json`；
+10. 按 [`full_modules.py`](./full_modules.py) 统一刷新外围模块（平均股价 / 国家队 / ETF 规模 / 美联储 / 美股主题 / 高股息等），写入 `data/full/*.json`；
 11. 写 `state.json`。
 
 ### 5.6 外围模块统一全量刷新
@@ -641,6 +647,12 @@ B 区间收益 = B[t+H] / B[t] − 1
 - 全年 FOMC 日历（含 SEP·点阵图 / 发布会标记）；
 - 关联外围：美元指数、美债 2Y/10Y、离岸人民币等。
 
+### 8.4 高股息分档 `/high-div`
+
+- 精选高股息观察池；按稳健/平衡/周期目标股息率反推买一/二/三价与到档信号；
+- 沪深300 相对 200 日线乖离划分牛/熊/震荡；利润同比大幅下滑或支付率过高标「回避」；
+- 数据随首页「刷新数据」/ `update.py` 统一全量更新，写入 `data/full/high_div.json`；打开本页默认只读缓存。
+
 ### 8.5 一图流
 
 `onecard.generate_onecard()` 用 Pillow 汇总各模块主信息，不依赖浏览器截图：
@@ -654,7 +666,24 @@ B 区间收益 = B[t+H] / B[t] − 1
 - **美联储**：下次议息加息 / 降息 / 维持概率条；
 - 输出 `output/onecard_YYYYmmdd_HHMMSS.png`；中文字体 `msyh.ttc` / `msyhbd.ttc`。
 
-### 8.6 提示页
+### 8.6 波浪形态图 `/wave`
+
+- 布局：**上方上证指数通栏大图，下方 2×2 排列沪深300 / 创业板指 / 科创50 / 中证1000**；点击任意图进入灯箱放大（Esc 关闭，底部可开原图）。
+- 每张图 = 上半「五浪 + A 浪」历史叠加四种调整形态推演（红=锯齿/双锯齿延伸、紫=收敛三角、青=平台形、灰=破位转熊），下半为对应的四张分走势图；**五个指数同一时间轴、同一价格轴**，可横比幅度。
+- 图上标注 ①②③④⑤ / A 的点位与日期、斐波那契回撤位（0.382/0.5/0.618/0.786）、B 与 C 浪的空间与时间目标；实线为已发生收盘，虚线为推演，浅黄底为推演区。
+- **结构告警**（页面顶部横幅）：现价上破「浪⑤ 高点」或跌破「A 浪底」→ 红字提示重数浪；距边界 2% 内 → 黄色预警；否则绿色「结构未变」。
+- 「对比结论」区：14 列对比表（高点/日期/A 浪底/跌幅/回撤比例/现价/距 A 低/主推概率/B·C 目标/距 C 空间/PE 分位）+ 四条结论卡片，数字全部由 `_verdict_rows()` / `_conclusions()` 现算。
+- 数据：只读本地 `data/raw/*_pe.csv` 收盘序列，**不联网**；挂在 `full_modules.py` 统一全量刷新里，一次约 1.3 秒。
+- 产物：`output/wave/<数据日>/{sh,hs300,chinext,star50,csi1000}.png` + 清单 `data/full/wave_charts.json`；**历史集合不删除**，同一数据日重跑只覆盖当天目录，页面「历史生成」按日期回看。
+- 生成规范（数浪规则、四形态模板、绘图规范、结论框架、排版红线）见 [`skills/wave-charts/SKILL.md`](./skills/wave-charts/SKILL.md)。
+
+### 8.7 日历题材 `/calendar`
+
+- 按当前所在月份列出历史上有辨识度的炒作题材与代表个股，标注置信度、样本年份与逐年衰减提示；
+- 题材映射为人工维护的核心资产，行情（名称/价格/涨跌/换手/量比/市值）随统一刷新更新，写入 `data/full/calendar_themes.json`；
+- 窗口是否存在真实季节性，由 `calendar_backtest.py` 用近 5 年月度样本回测给出 A–D 评级，页面不做额外修正。
+
+### 8.8 提示页
 
 当 `output/index.html` 不存在（例如首次安装在收盘前打开、或抓取全部失败）时，`GET /` 返回提示页：
 
@@ -678,6 +707,13 @@ B 区间收益 = B[t+H] / B[t] − 1
 | GET | `/api/fed?refresh=0` | 美联储观察 JSON（概率 / 指标 / 日历 / 外围） |
 | GET | `/us-themes` | 美股主题收盘涨跌页 |
 | GET | `/api/us-themes?refresh=0` | 美股主题 JSON（日频 ETF 代理涨跌） |
+| GET | `/high-div` | 高股息分档买点复盘页 |
+| GET | `/api/high-div?refresh=0` | 高股息 JSON（现价/股息率/买档/信号） |
+| GET | `/wave?set=YYYY-MM-DD` | 波浪形态图页（默认最新；`set` 回看历史某一期） |
+| POST | `/api/wave/refresh` | 只重画五张波浪图（离线读本地 CSV，约 1.3 秒） |
+| GET | `/wave-img/<数据日>/<文件>.png` | 波浪图文件（限定 `output/wave/` 下，防路径穿越） |
+| GET | `/calendar?month=` | 日历题材页 |
+| GET | `/api/calendar?refresh=0` | 日历题材 JSON（题材 / 个股 / 窗口状态 / 衰减） |
 | GET | `/api/status` | 更新状态、数据日期、生成时间 |
 | POST | `/api/refresh` | 手动更新（按目标交易日校验） |
 | POST | `/api/cleanup` | 表单参数 `start`、`end`，删除区间快照 |
@@ -847,4 +883,4 @@ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-
 
 完整条目见 [`CHANGELOG.md`](./CHANGELOG.md)。最近一次：
 
-**2026-12-07** — 新增美联储观察页；外围模块统一全量刷新注册表；一图流改为导出各模块主信息（全市场温度、创业板/中证红利、平均股价全历史季K、国家队成交与异常放量顶栏、美联储概率）。
+**2026-12-15** — 新增波浪形态图 `/wave`（五指数五浪 + A 浪定位、四种调整形态推演、对比结论、结构告警、历史留档，规范见 `skills/wave-charts/SKILL.md`）；新增日历题材 `/calendar`（当月窗口 + 代表个股 + 回测评级）。

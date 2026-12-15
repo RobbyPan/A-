@@ -26,12 +26,16 @@ class FullModulesRegistryTests(unittest.TestCase):
 
     def test_refresh_full_exported(self):
         import avg_price
+        import calendar_themes
         import etf_scale
         import fed
         import guojia_dui
+        import high_div
         import us_themes
+        import wave_charts
 
-        for mod in (avg_price, guojia_dui, etf_scale, fed, us_themes):
+        for mod in (avg_price, guojia_dui, etf_scale, fed, us_themes, high_div,
+                    calendar_themes, wave_charts):
             self.assertTrue(callable(getattr(mod, "refresh_full", None)), msg=mod.__name__)
 
 

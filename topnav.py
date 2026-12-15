@@ -4,10 +4,17 @@
 from __future__ import annotations
 
 import html
+import re
 
 
 def esc(value) -> str:
     return html.escape(str(value), quote=True)
+
+
+_NAV_BLOCK_RE = re.compile(
+    r'<div class="nav-dock"[\s\S]*?</aside>\s*',
+    re.MULTILINE,
+)
 
 
 # (active_key, href, label)
@@ -19,6 +26,9 @@ NAV_ITEMS: list[tuple[str, str, str]] = [
     ("etf-scale", "/etf-scale", "ETF规模"),
     ("fed", "/fed", "美联储"),
     ("us-themes", "/us-themes", "美股主题"),
+    ("high-div", "/high-div", "高股息"),
+    ("calendar", "/calendar", "日历题材"),
+    ("wave", "/wave", "波浪形态"),
 ]
 
 
@@ -54,6 +64,19 @@ def topnav_html(active: str = "", *, as_of: str = "") -> str:
   </div>
 </aside>
 """.strip()
+
+
+def inject_topnav(html: str, active: str = "home", *, as_of: str = "") -> str:
+    """把静态首页里的侧栏替换成当前 NAV_ITEMS，避免 output/index.html 过期丢入口。"""
+    if not html:
+        return html
+    if not as_of:
+        m = re.search(r'name="data-date"\s+content="([^"]*)"', html)
+        if m:
+            as_of = m.group(1)
+    fresh = topnav_html(active, as_of=as_of)
+    new_html, n = _NAV_BLOCK_RE.subn(fresh + "\n", html, count=1)
+    return new_html if n else html
 
 
 # 外围页共用：侧栏开关 + 刷新（首页另有轮询，仍复用 btnRefresh / appStatus）

@@ -33,6 +33,7 @@
 - PE/PB 十年分位合成「估值温度」
 - 均线偏离、阶段判定、历史快照 SQLite
 - 首页嵌入创业板/中证红利比值、一图流、平均股价、ETF 规模、国家队、美联储观察、美股主题等
+- 波浪形态图：五指数「五浪 + A 浪」定位与四形态推演（离线生成 PNG，页面 `/wave`，规范见 [`skills/wave-charts/SKILL.md`](skills/wave-charts/SKILL.md)）
 - 数据来自韭圈儿 funddb 公开接口；默认监听 `127.0.0.1:8765`
 
 ## 必须安装的系统依赖
@@ -84,7 +85,19 @@ npm run dist
 3. 页面默认读缓存；刷新按钮走 `POST /api/refresh`
 4. 跑 `python -m unittest tests.test_full_modules` 确认注册表未漏
 
-现有范例：`avg_price.refresh_full` / `guojia_dui.refresh_full` / `etf_scale.refresh_full` / `fed.refresh_full` / `us_themes.refresh_full`。
+现有范例：`avg_price.refresh_full` / `guojia_dui.refresh_full` / `etf_scale.refresh_full` / `fed.refresh_full` / `us_themes.refresh_full` / `high_div.refresh_full` / `wave_charts.refresh_full`。
+
+## 波浪形态图：动它之前先读 skill
+
+页面 `/wave`（导航「波浪形态」），业务在 [`wave_charts.py`](wave_charts.py)，视图在 [`wave_charts_view.py`](wave_charts_view.py)。
+
+- **动手前必读** [`skills/wave-charts/SKILL.md`](skills/wave-charts/SKILL.md)：数浪规则、四形态模板、绘图规范、结论框架、排版红线。
+- 五指数固定：上证 / 沪深300 / 创业板指 / 科创50 / 中证1000；每张图 = 上半四形态叠加 + 下半 2×2 分图。
+- 只读本地 `data/raw/*_pe.csv`，**不联网**，秒级完成；可以放进统一全量刷新。
+- 产物按数据日落盘 `output/wave/<数据日>/`，**不许删历史目录**，早期手工版 `output/wave_*.png` 也不许删。
+- 对比表与四条结论由 `_verdict_rows()` / `_conclusions()` **现算**，不要在页面上写死数字。
+- 改完跑 `python -m unittest tests.test_wave_charts tests.test_full_modules`。
+- 新增/变更路由后要**重启 `app.py`** 才生效（`debug=False`，没有 reloader）。
 
 ## 不要做的事
 
@@ -98,7 +111,7 @@ npm run dist
 
 1. `.\.venv\Scripts\python.exe -c "import flask,pandas,numpy,requests,PIL,chinese_calendar; print('ok')"`
 2. `.\.venv\Scripts\python.exe -m unittest`（在仓库根目录）
-3. 启动 `app.py` 后 `GET /api/status` 返回 200
+3. 启动 `app.py` 后 `GET /api/status` 返回 200；`GET /wave` 返回 200 且含 5 张 `/wave-img/` 图
 4. （可选）`cd desktop && npm run smoke`
 
 ## 故障排查（给 Agent）

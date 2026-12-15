@@ -153,7 +153,7 @@ def render_us_themes_page() -> str:
 <div class="wrap">
   <header class="us-head page-head">
     <div>
-      <div class="kicker">外围模块 · 美股收盘</div>
+      <div class="kicker">美股收盘</div>
       <h1>美股主题涨跌</h1>
       <p class="sub">主题 ETF 代理观察风格与产业强弱；展示收盘相对前收涨跌，非盘中实时。</p>
     </div>
